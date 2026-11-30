@@ -197,6 +197,32 @@ def test_failed_chunk_extraction_preserves_previous_rows(refresh_cache):
         assert "chunk_extraction_version" not in doc.extraction_metadata
 
 
+def test_automatic_cache_upgrade_reuses_unchanged_embedding_row():
+    with _make_session() as db:
+        doc = _old_chunk_document(db, PDF_EXTRACTION_VERSION - 1)
+        extractor = FakePdfService()
+        preprocessor = FakeSimilarityService()
+        sentence = extractor.extract_sentences_with_pages(doc.file_path, doc.document_type)[0]
+        saved = db.query(DocumentChunk).filter_by(document_id=doc.id).one()
+        saved.raw_text = sentence["sentence"]
+        saved.cleaned_text = preprocessor.clean_text(saved.raw_text)
+        saved.page_start_position = sentence["page_start_position"]
+        saved.page_end_position = sentence["page_end_position"]
+        saved.chunk_index = 2
+        saved_id = saved.id
+        db.commit()
+
+        service = DocumentChunkService(pdf_service=extractor, similarity_service=preprocessor)
+        result = service.get_or_build_sentence_chunks(doc, db)
+        assert [chunk["chunk_index"] for chunk in result] == [0, 1]
+        saved = db.get(DocumentChunk, saved_id)
+        assert saved.embedding_model == "old-embedding"
+        assert saved.embedding_generated_at == datetime(2025, 1, 1)
+        assert saved.chunk_index == 0
+        added = db.query(DocumentChunk).filter_by(document_id=doc.id, chunk_index=1).one()
+        assert added.embedding_model is None
+
+
 def test_failed_chunk_commit_rolls_back_cache_replacement(monkeypatch):
     with _make_session() as db:
         doc = _old_chunk_document(db)

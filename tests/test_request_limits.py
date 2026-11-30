@@ -3,7 +3,7 @@ import asyncio
 from app.services.request_limit_service import RequestLimitMiddleware, RequestLimitSettings
 
 
-def run_request(events, *, headers=None, maximum=8, method="POST", timeout=1):
+def run_request(events, *, headers=None, maximum=8, method="POST", timeout=1, path="/probe"):
     calls = []
     responses = []
 
@@ -21,7 +21,7 @@ def run_request(events, *, headers=None, maximum=8, method="POST", timeout=1):
     middleware = RequestLimitMiddleware(
         app, RequestLimitSettings(maximum, timeout_seconds=timeout)
     )
-    scope = {"type": "http", "method": method, "headers": headers or []}
+    scope = {"type": "http", "method": method, "path": path, "headers": headers or []}
     asyncio.run(middleware(scope, receive, send))
     return responses, calls, middleware
 
@@ -42,6 +42,17 @@ def test_streamed_body_cannot_bypass_limit_without_content_length():
     ])
     assert responses[0]["status"] == 413
     assert not calls
+
+
+def test_oversized_pdf_upload_uses_pdf_specific_message():
+    for headers in (None, [(b"content-length", b"9")]):
+        responses, calls, _ = run_request(
+            [{"type": "http.request", "body": b"123456789"}],
+            path="/api/documents/upload-and-check", headers=headers,
+        )
+        assert responses[0]["status"] == 413
+        assert b"Ukuran unggahan PDF" in responses[1]["body"]
+        assert not calls
 
 
 def test_bounded_chunked_upload_reaches_app_unchanged():

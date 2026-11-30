@@ -1,3 +1,4 @@
+from collections import defaultdict, deque
 from typing import Any, Dict, List, Optional, Sequence
 
 from sqlalchemy.orm import Session
@@ -71,7 +72,10 @@ class DocumentChunkService:
                 chunks = self._format_chunks(self._get_existing_chunks(document, db))
                 db.commit()
                 return chunks
-            self._delete_existing_chunks(document, db)
+            if refresh_cache or metadata.get("chunk_extraction_version") is None:
+                self._delete_existing_chunks(document, db)
+            else:
+                chunk_records = self._reuse_unchanged_chunks(document, db, chunk_records)
             db.add_all(chunk_records)
             document.extraction_metadata = {
                 **metadata,
@@ -84,6 +88,34 @@ class DocumentChunkService:
             raise
 
         return self._format_chunks(chunk_records)
+
+    def _reuse_unchanged_chunks(
+        self, document: Document, db: Session, replacements: Sequence[DocumentChunk],
+    ) -> List[DocumentChunk]:
+        """Keep vectors for unchanged sentences during automatic cache upgrades."""
+        def identity(chunk):
+            return (chunk.page_number, chunk.page_start_position, chunk.page_end_position,
+                    chunk.raw_text, chunk.cleaned_text)
+
+        existing = defaultdict(deque)
+        for chunk in self._get_existing_chunks(document, db):
+            existing[identity(chunk)].append(chunk)
+
+        result = []
+        for new in replacements:
+            matching = existing.get(identity(new))
+            if matching:
+                chunk = matching.popleft()
+                chunk.chapter = new.chapter
+                chunk.chunk_index = new.chunk_index
+                result.append(chunk)
+            else:
+                result.append(new)
+
+        for remaining in existing.values():
+            for chunk in remaining:
+                db.delete(chunk)
+        return result
 
     def to_reference_corpus(
         self,

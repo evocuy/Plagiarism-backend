@@ -11,7 +11,7 @@ from app.services import pdf_storage
 from app.services.pdf_limits import PDFLimitExceeded, PDFProcessingLimits
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / 'uploads'
-PDF_EXTRACTION_VERSION = 3
+PDF_EXTRACTION_VERSION = 4
 logger = logging.getLogger(__name__)
 
 class PDFService:
@@ -140,13 +140,11 @@ class PDFService:
                 yield document
 
     def _is_table_of_contents_page(self, text: str) -> bool:
-        text_upper = text.upper()
-        if 'DAFTAR ISI' in text_upper:
-            return True
-        dot_patterns = len(re.findall(r'\.{4,}\s*\d+', text))
-        if dot_patterns >= 3:
-            return True
-        return False
+        lines = text.splitlines()
+        return (
+            any(re.fullmatch(r"\s*DAFTAR\s+ISI\s*[:.]?\s*", line, re.IGNORECASE) for line in lines)
+            or sum(bool(re.search(r"\.{4,}\s*\d+\s*$", line)) for line in lines) >= 3
+        )
 
     def _is_chapter_heading(self, page_text: str, chapter_roman: str, chapter_arabic: str) -> bool:
         """
@@ -407,7 +405,7 @@ class PDFService:
             for start, end in ranges:
                 fragment = page_content[start:end]
                 s_clean = fragment.strip()
-                if len(s_clean.split()) >= 4 and len(s_clean) >= 20:
+                if len(s_clean.split()) >= 3 and len(s_clean) >= 20:
                     if len(sentences_info) >= self.limits.max_chunks:
                         raise PDFLimitExceeded("Jumlah potongan teks PDF melebihi batas pemrosesan.")
                     page_number = page["page"]

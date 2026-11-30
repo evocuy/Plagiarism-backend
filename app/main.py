@@ -13,7 +13,7 @@ from app.database.session import Base, SessionLocal, engine
 from app.database.migrations import ensure_runtime_columns
 from app.services.request_limit_service import RequestLimitMiddleware
 from app.services.csrf_service import CsrfMiddleware, trusted_csrf_origins
-from app.services.error_service import ErrorHandlingMiddleware, sanitized_validation_error
+from app.services.error_service import CodedHTTPError, ErrorHandlingMiddleware, coded_http_error, sanitized_validation_error
 from app.services import pdf_storage
 
 auth.validate_auth_configuration()
@@ -31,6 +31,7 @@ with SessionLocal() as db:
 app = FastAPI(title="Plagiarism Checker API", version="1.0.0")
 app.add_middleware(RequestLimitMiddleware)
 app.add_middleware(ErrorHandlingMiddleware)
+app.add_exception_handler(CodedHTTPError, coded_http_error)
 app.add_exception_handler(RequestValidationError, sanitized_validation_error)
 
 # Baca CORS origins langsung dari .env (pisahkan koma)

@@ -1,4 +1,5 @@
 """Actual PostgreSQL locking, additive migration and CLI imports in a disposable schema."""
+import asyncio
 import json
 import os
 import subprocess
@@ -14,6 +15,8 @@ from sqlalchemy.orm import sessionmaker
 from app.database import migrations
 from app.database.session import Base
 from app.models.schemas import Document, PlagiarismCheck, User
+from app.routes.documents import _reject_duplicate_repository_upload
+from app.services.error_service import CodedHTTPError
 from app.services.repository_import_files import ImportInputError
 from app.services.repository_import_service import repository_import_lock
 from test_repository_import import make_pdf
@@ -53,6 +56,25 @@ def test_global_import_lock_survives_commits_and_is_released(postgres):
                     pytest.fail("Concurrent import must not acquire the lock")
         with repository_import_lock(second):
             second.commit()
+
+
+def test_admin_upload_serializes_with_other_uploads_and_bulk_import(postgres):
+    with sessionmaker(bind=postgres)() as first, sessionmaker(bind=postgres)() as second:
+        asyncio.run(_reject_duplicate_repository_upload(first, "proposal", "a" * 64))
+        with pytest.raises(CodedHTTPError) as error:
+            asyncio.run(_reject_duplicate_repository_upload(second, "proposal", "a" * 64))
+        assert error.value.status_code == 409 and error.value.error_code == "repository_upload_busy"
+        second.rollback()
+        with pytest.raises(ImportInputError, match="masih berjalan"):
+            with repository_import_lock(second):
+                pytest.fail("Bulk import acquired the web upload lock")
+        first.commit()
+        with repository_import_lock(second):
+            with pytest.raises(CodedHTTPError) as locked:
+                asyncio.run(_reject_duplicate_repository_upload(first, "proposal", "a" * 64))
+            assert locked.value.error_code == "repository_upload_busy"
+            first.rollback()
+        asyncio.run(_reject_duplicate_repository_upload(first, "proposal", "a" * 64))
 
 
 def test_checksum_migration_is_nullable_indexed_and_preserves_history(postgres, monkeypatch):

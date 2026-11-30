@@ -148,7 +148,14 @@ class RepositoryCheckService:
                         Document.user_id != target_owner_id,
                     )
                 )
-            repo_docs = repo_query.all()
+            repo_docs = []
+            checksums = set()
+            for document in repo_query.order_by(Document.id).all():
+                if document.content_sha256:
+                    if document.content_sha256 in checksums:
+                        continue
+                    checksums.add(document.content_sha256)
+                repo_docs.append(document)
 
             self._set_progress(
                 check_record,

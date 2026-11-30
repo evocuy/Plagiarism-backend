@@ -28,9 +28,10 @@ dibaca selama transisi. Frontend mengakses PDF melalui FastAPI.
 Jika PUT atau verifikasi ke MinIO gagal, API menyimpan PDF unggahan mahasiswa
 yang sudah valid di `uploads/student-uploads/` agar pekerjaan dapat masuk
 antrean. Worker menyimpan PDF highlight yang sudah dirender di
-`uploads/highlighted/` jika penyimpanan MinIO gagal. API dan worker memakai
-volume `uploads` yang sama. Salinan ini bisa dimigrasikan setelah koneksi
-MinIO pulih.
+`uploads/highlighted/` jika penyimpanan MinIO gagal. PDF pembanding yang sudah
+diberi watermark juga dapat dilayani dari cache privat `uploads/watermarked/`
+saat PUT atau verifikasi MinIO gagal. API dan worker memakai volume `uploads`
+yang sama. Salinan ini bisa dimigrasikan setelah koneksi MinIO pulih.
 
 ## Aktifkan versi backend yang mendukung MinIO
 

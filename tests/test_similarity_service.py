@@ -204,6 +204,19 @@ def test_exact_sentence_cannot_bypass_minimum_match_length(text):
     ) == []
 
 
+def test_exact_sentence_is_found_when_cleaned_scores_are_tied():
+    service = SimilarityService()
+    sentence = "Sensor mengukur kelembapan tanah dan mencatat suhu udara."
+    variants = [sentence.replace(" dan ", f" {word} ") for word in ("atau", "yang", "akan", "ini")]
+    corpus = service.build_sentence_reference_corpus(
+        [{"sentence": text} for text in [sentence, *variants]], "source.pdf",
+    )
+    assert len({row["clean"] for row in corpus}) == 1
+    matches = service.find_sentence_matches_against_references([{"sentence": sentence}], corpus)
+    assert [match["sentence"] for match in matches] == [sentence]
+    assert matches[0]["match_type"] == "sentence"
+
+
 def test_partial_match_preserves_exact_page_occurrence():
     service = SimilarityService()
     target = "Penelitian mengevaluasi sistem informasi akademik menggunakan survei."

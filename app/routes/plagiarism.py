@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends, Query, Request, status
-from sqlalchemy import or_
+from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Session, joinedload, selectinload
 from pydantic import BaseModel
 
@@ -21,12 +21,13 @@ from app.services.similarity_result_service import SimilarityResultService
 from app.services.watermark_service import WatermarkService
 from app.routes.auth import get_current_user
 from app.services.repository_policy_service import comparison_source_filters, is_comparison_source
-from app.services.error_service import CHECK_ERROR, public_error_message
+from app.services.error_service import CHECK_ERROR, CodedHTTPError, public_error_message
 
 router = APIRouter()
 pdf_service = PDFService()
 similarity_result_service = SimilarityResultService()
 watermark_service = WatermarkService()
+SIMILARITY_METRIC = "max_document_tfidf_cosine"
 
 class SingleCheckRequest(BaseModel):
     document_id: int
@@ -218,6 +219,7 @@ def get_check_history(
             # the server-side upload path outside the backend.
             "file_path": doc.title if doc else "",
             "comparison_status": check.comparison_status,
+            "similarity_metric": SIMILARITY_METRIC,
             "overall_similarity": None if check.comparison_status == "no_comparison_sources" else check.overall_similarity,
             "similarity_percentage": None if check.comparison_status == "no_comparison_sources" else f"{round(check.overall_similarity * 100, 2)}%",
             "status": check.status,
@@ -281,7 +283,7 @@ def _get_active_check(check_id: int, db: Session) -> Optional[PlagiarismCheck]:
     )
 
 
-def _serialize_check_progress(check: PlagiarismCheck) -> dict:
+def _serialize_check_progress(check: PlagiarismCheck, *, queue_position: int | None = None) -> dict:
     is_completed = check.status == "completed"
     has_highlighted_pdf = bool(
         is_completed and pdf_available(check.highlighted_file_path)
@@ -292,11 +294,13 @@ def _serialize_check_progress(check: PlagiarismCheck) -> dict:
         "document_id": check.document_id,
         "status": check.status,
         "progress": progress,
+        "queue_position": queue_position,
         "stage": check.processing_stage or ("completed" if is_completed else "queued"),
         "message": public_error_message(check.processing_message, CHECK_ERROR) if check.status == "failed" else check.processing_message,
         "error": public_error_message(check.error_message, CHECK_ERROR) if check.status == "failed" else None,
         "is_finished": check.status in {"completed", "failed"},
         "comparison_status": check.comparison_status,
+        "similarity_metric": SIMILARITY_METRIC,
         "overall_similarity": check.overall_similarity if is_completed and check.comparison_status != "no_comparison_sources" else None,
         "similarity_percentage": (
             f"{round(check.overall_similarity * 100, 2)}%" if is_completed and check.comparison_status != "no_comparison_sources" else None
@@ -349,7 +353,8 @@ def _repository_available_count(check: PlagiarismCheck, db: Session) -> int:
                 Document.user_id != target_owner_id,
             )
         )
-    return query.count()
+    source_identity = func.coalesce(func.nullif(Document.content_sha256, ""), cast(Document.id, String))
+    return query.with_entities(func.count(func.distinct(source_identity))).scalar()
 
 
 def _serialize_check_final_result(
@@ -367,8 +372,10 @@ def _serialize_check_final_result(
     detailed_results = []
     source_matches = []
     persisted_highlight_matches = []
+    similarity_ranks = {}
 
-    for result in stored_results:
+    for rank, result in enumerate(stored_results, 1):
+        similarity_ranks.setdefault(result.source_document_id, rank)
         source_title = result.source_document.title if result.source_document else None
         source_matches.append(
             {
@@ -429,6 +436,9 @@ def _serialize_check_final_result(
         check.status == "completed" and pdf_available(check.highlighted_file_path)
     )
     is_completed = check.status == "completed"
+    highlight_summary = similarity_result_service.summarize_highlight_matches(persisted_highlight_matches)
+    for source in highlight_summary["source_documents"]:
+        source["similarity_rank"] = similarity_ranks[source["document_id"]]
 
     return {
         "check_id": check.id,
@@ -440,6 +450,7 @@ def _serialize_check_final_result(
         "error": public_error_message(check.error_message, CHECK_ERROR) if check.status == "failed" else None,
         "target_document": target_document.title if target_document else "Dokumen tidak ditemukan",
         "comparison_status": check.comparison_status,
+        "similarity_metric": SIMILARITY_METRIC,
         "overall_similarity": None if check.comparison_status == "no_comparison_sources" else check.overall_similarity,
         "highest_similarity_percentage": None if check.comparison_status == "no_comparison_sources" else f"{round(check.overall_similarity * 100, 2)}%",
         "similarity_percentage": None if check.comparison_status == "no_comparison_sources" else f"{round(check.overall_similarity * 100, 2)}%",
@@ -448,9 +459,7 @@ def _serialize_check_final_result(
         "matches": source_matches,
         "results": detailed_results,
         "total_plagiarized_sentences": len(persisted_highlight_matches),
-        "highlight_summary": similarity_result_service.summarize_highlight_matches(
-            persisted_highlight_matches
-        ),
+        "highlight_summary": highlight_summary,
         "highlighted_pdf_available": highlighted_pdf_available,
         "highlighted_pdf_url": (
             f"/api/plagiarism/check/{check.id}/download-highlighted"
@@ -507,7 +516,8 @@ def get_check_processing_status(
         raise HTTPException(status_code=404, detail="Data pengecekan tidak ditemukan.")
     if not _can_access_check(check, current_user, db):
         raise HTTPException(status_code=403, detail="Anda tidak memiliki izin untuk melihat status ini.")
-    return _serialize_check_progress(check)
+    queue_position = CheckQueueService().get_queue_position(db, check) if check.status == "pending" else None
+    return _serialize_check_progress(check, queue_position=queue_position)
 
 @router.get("/check/{check_id}/matches")
 def get_check_matches(
@@ -517,10 +527,10 @@ def get_check_matches(
 ):
     check = _get_active_check(check_id, db)
     if not check:
-        raise HTTPException(status_code=404, detail="Data pengecekan tidak ditemukan.")
+        raise CodedHTTPError(404, "Data pengecekan tidak ditemukan.", "check_not_found")
 
     if not _can_access_check(check, current_user, db):
-        raise HTTPException(status_code=403, detail="Anda tidak memiliki izin untuk melihat hasil ini.")
+        raise CodedHTTPError(403, "Anda tidak memiliki izin untuk melihat hasil ini.", "check_forbidden")
 
     return _serialize_check_final_result(
         check,

@@ -26,6 +26,21 @@ _PUBLIC_ERROR_PATTERN = re.compile(
 )
 
 
+class CodedHTTPError(HTTPException):
+    """A client-facing error with a stable code and a displayable detail."""
+
+    def __init__(self, status_code: int, detail: str, error_code: str, *,
+                 headers: dict[str, str] | None = None, fields: dict | None = None):
+        super().__init__(status_code, detail, headers)
+        self.error_code = error_code
+        self.fields = fields or {}
+
+
+async def coded_http_error(_request: Request, exc: CodedHTTPError) -> JSONResponse:
+    return JSONResponse({**exc.fields, "detail": exc.detail, "error_code": exc.error_code},
+                        status_code=exc.status_code, headers={"Cache-Control": "no-store", **(exc.headers or {})})
+
+
 @dataclass(frozen=True)
 class PublicError:
     message: str

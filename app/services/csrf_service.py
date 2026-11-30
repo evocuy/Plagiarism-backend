@@ -19,6 +19,10 @@ LOGIN_PATH = "/api/auth/login"
 REFRESH_PATH = "/api/auth/refresh"
 RECOVERY_PATHS = frozenset({"/api/auth/logout", "/api/auth/impersonation/stop"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+CSRF_ERROR_MESSAGES = {
+    "csrf_origin_rejected": "Alamat situs ini tidak diizinkan mengirim permintaan.",
+    "csrf_token_invalid": "Verifikasi sesi tidak cocok. Muat ulang halaman dan coba lagi.",
+}
 
 
 def normalize_origin(value: str) -> str:
@@ -69,7 +73,7 @@ class CsrfMiddleware:
     @staticmethod
     async def _reject(send: Send, code: str) -> None:
         body = json.dumps({
-            "detail": "Permintaan tidak dapat diverifikasi. Muat ulang halaman dan coba lagi.",
+            "detail": CSRF_ERROR_MESSAGES[code],
             "error_code": code,
         }).encode()
         await send({"type": "http.response.start", "status": 403, "headers": [

@@ -293,7 +293,8 @@ class DocumentStructureService:
                 f"(terbaca: {self._format_chapters(document_order)})"
             )
         detail_text = "; ".join(details)
+        status_message = "Struktur Skripsi belum lengkap." if missing else "Urutan BAB Skripsi tidak sesuai."
         return (
-            "Struktur Skripsi belum lengkap. Dokumen harus memuat minimal BAB 1 sampai "
+            f"{status_message} Dokumen harus memuat minimal BAB 1 sampai "
             f"BAB 5. Terdeteksi: {detected_text}. {detail_text}."
         )

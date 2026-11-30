@@ -14,15 +14,16 @@ from urllib3.exceptions import ProtocolError
 
 from app.database.session import Base
 from app.models.schemas import Document, PlagiarismCheck, SimilarityMatch, SimilarityResult, User, utc_now
-from app.routes import documents, plagiarism
+from app.routes import auth, documents, plagiarism
 from app.services import pdf_service, pdf_storage
 from app.services.check_queue_service import CheckQueueService
+from app.services.error_service import CodedHTTPError, coded_http_error
 from app.services.repository_check_service import RepositoryCheckService
 from app.services.repository_import_files import discover_pdfs
 from app.services.repository_import_service import RepositoryImportService
 from app.services.watermark_service import WatermarkService
 from app.workers.migrate_pdf_storage import cleanup_local, migrate
-from test_auth_session import environment  # noqa: F401
+from test_auth_session import environment, request  # noqa: F401
 from test_highlight_pdf_routes import context as highlight_context, get_pdf
 from test_repository_import import InlineStructure, make_pdf
 
@@ -275,6 +276,88 @@ def test_remote_highlight_keeps_owner_checks_and_range(highlight_context, storag
     assert storage.client.last_response.closed and storage.client.last_response.released
     storage.delete(reference)
     assert get_pdf(context, "highlighted-pdf", user=context.owner)[0] == 404
+
+
+@pytest.mark.parametrize("write_fails", [True, False])
+def test_watermark_remains_available_after_cache_put_failure(tmp_path, monkeypatch, storage, write_fails):
+    source = make_pdf(tmp_path / "source.pdf")
+    reference = storage.reference("repository/proposal/test.pdf")
+    storage.upload(reference, source)
+
+    def failed_cache_write(*_args, **_kwargs):
+        if write_fails:
+            raise ProtocolError("synthetic reset", ConnectionResetError())
+        # Simulate an early HTTP 200 where the object was never written.
+
+    monkeypatch.setattr(storage.client, "fput_object", failed_cache_write)
+    service = WatermarkService(tmp_path)
+    local_path = service.get_pdf(reference)
+    assert local_path.parent == tmp_path / "watermarked"
+    with pymupdf.open(local_path) as pdf:
+        assert all(len(page.get_images()) == 1 for page in pdf)
+    monkeypatch.setattr("app.services.watermark_service.subprocess.run", lambda *_a, **_k: pytest.fail("cache must be reused"))
+    assert service.get_pdf(reference) == local_path
+
+
+@pytest.mark.parametrize("has_checksum", [True, False])
+def test_repo_upload_rejects_identical_active_pdf_before_put(tmp_path, monkeypatch, storage, db, has_checksum):
+    pdf_bytes = make_pdf(tmp_path / "source.pdf").read_bytes()
+    monkeypatch.setattr(documents, "document_structure_service", InlineStructure())
+
+    def upload():
+        file = UploadFile(BytesIO(pdf_bytes), filename="synthetic.pdf",
+                          headers=Headers({"content-type": "application/pdf"}))
+        return asyncio.run(documents._store_uploaded_document(
+            file=file, document_type="proposal", user_id=None, repository_status="published",
+            source_origin="alumni", db=db,
+        ))
+
+    first = upload()
+    if not has_checksum:
+        first.content_sha256 = None
+        db.commit()
+    with pytest.raises(CodedHTTPError) as error:
+        upload()
+    assert error.value.status_code == 409 and error.value.error_code == "repository_duplicate"
+    assert db.query(Document).count() == 1 and len(storage.client.files) == 1
+
+
+def test_other_student_gets_structured_forbidden_detail_response(highlight_context):
+    context = highlight_context
+    context.app.add_exception_handler(CodedHTTPError, coded_http_error)
+    url = f"/api/plagiarism/check/{context.check.id}/matches"
+    code, _, response = request(context.app, "GET", url, cookie=auth.create_access_token(context.outsider))
+    assert code == 403 and response["error_code"] == "check_forbidden"
+    assert response["detail"] == "Anda tidak memiliki izin untuk melihat hasil ini."
+    code, _, absent = request(context.app, "GET", "/api/plagiarism/check/9999/matches",
+                              cookie=auth.create_access_token(context.owner))
+    assert code == 404 and absent["error_code"] == "check_not_found"
+
+
+def test_pdf_validation_response_identifies_wrong_type_and_missing_chapters(environment, tmp_path, monkeypatch):
+    app, db = environment
+    app.include_router(documents.router, prefix="/api/documents")
+    app.add_exception_handler(CodedHTTPError, coded_http_error)
+    monkeypatch.setenv("STUDENT_AUTH_PROVIDER", "local")
+    monkeypatch.setenv("MINIO_ENABLED", "false")
+    monkeypatch.setattr(documents, "UPLOAD_DIR", tmp_path)
+    student = db.query(User).filter_by(identifier="student").one()
+    pdf_bytes = make_pdf(tmp_path / "proposal.pdf").read_bytes()
+    multipart = (
+        b"--test-pdf\r\nContent-Disposition: form-data; name=\"document_type\"\r\n\r\nskripsi\r\n"
+        b"--test-pdf\r\nContent-Disposition: form-data; name=\"file\"; filename=\"proposal.pdf\"\r\n"
+        b"Content-Type: application/pdf\r\n\r\n" + pdf_bytes + b"\r\n--test-pdf--\r\n"
+    )
+    code, _, body = request(
+        app, "POST", "/api/documents/upload-and-check", cookie=auth.create_access_token(student),
+        headers={"content-type": "multipart/form-data; boundary=test-pdf"}, raw_body=multipart,
+    )
+    assert code == 422 and body["error_code"] == "INVALID_CHAPTER_STRUCTURE"
+    assert isinstance(body["detail"], str)
+    assert body["chapter_validation"]["document_type"] == "skripsi"
+    assert body["chapter_validation"]["detected_chapters"] == [1, 2, 3]
+    assert body["chapter_validation"]["missing_chapters"] == [4, 5]
+    assert list(tmp_path.iterdir()) == [tmp_path / "proposal.pdf"]
 
 
 def test_storage_error_keeps_safe_diagnostics_for_operators(tmp_path, storage, monkeypatch):

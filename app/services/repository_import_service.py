@@ -25,6 +25,17 @@ from app.services.repository_import_files import ImportFile, ImportInputError, c
 IMPORT_LOCK = 71430751203844622
 
 
+def stored_pdf_checksum(reference: str, upload_dir: Path, max_bytes: int) -> str | None:
+    try:
+        source = (pdf_storage.get_minio_storage().materialize(reference)
+                  if pdf_storage.is_minio_reference(reference)
+                  else nullcontext(pdf_storage.managed_local_pdf(reference, upload_dir)))
+        with source as path:
+            return pdf_identity(path, max_bytes)[0] if path else None
+    except (OSError, ImportInputError, pdf_storage.PDFStorageError):
+        return None
+
+
 @contextmanager
 def repository_import_lock(db: Session):
     """A dedicated connection retains the lock across per-document commits."""
@@ -92,14 +103,7 @@ class RepositoryImportService:
         backfilled, unavailable = 0, 0
         for identifier, stored, digest, kind, deleted_at in rows:
             if not digest:
-                try:
-                    source = (pdf_storage.get_minio_storage().materialize(stored)
-                              if pdf_storage.is_minio_reference(stored)
-                              else nullcontext(self._managed_path(stored)))
-                    with source as path:
-                        digest = pdf_identity(path, self.max_bytes)[0] if path else None
-                except (OSError, ImportInputError, pdf_storage.PDFStorageError):
-                    digest = None
+                digest = stored_pdf_checksum(stored, self.upload_dir, self.max_bytes)
                 if not digest:
                     unavailable += 1
                     continue

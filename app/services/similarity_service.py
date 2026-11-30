@@ -233,6 +233,11 @@ class SimilarityService:
         if not valid_references or not valid_targets:
             return []
 
+        exact_references = {}
+        for index, reference in enumerate(valid_references):
+            key = (self._normalize_exact_text(reference.get("sentence", "")), reference["clean"].strip())
+            exact_references.setdefault(key, index)
+
         top_matches_by_target = self.tfidf_service.find_top_matches(
             query_texts=[clean for _, clean in valid_targets],
             corpus_texts=[item["clean"] for item in valid_references],
@@ -240,13 +245,22 @@ class SimilarityService:
         )
 
         matches = []
-        for (target_item, _), top_matches in zip(valid_targets, top_matches_by_target):
+        for (target_item, clean), top_matches in zip(valid_targets, top_matches_by_target):
             target_sentence = (target_item.get("sentence") or "").strip()
             target_token_count = len(self._tokenize_with_positions(target_sentence))
             # The minimum also applies to the exact-sentence fallback below.
             # Otherwise one/two-word fragments can bypass the segment minimum.
             if target_token_count < min_segment_tokens:
                 continue
+
+            # Several references can have the same cleaned words despite
+            # different raw wording. Check the literal match even if those ties
+            # push it out of the cosine shortlist.
+            normalized = self._normalize_exact_text(target_sentence)
+            exact_index = exact_references.get((normalized, clean.strip()))
+            if exact_index is not None and any(len(token) > 1 for token in clean.split()):
+                top_matches = [{"index": exact_index, "score": 1.0}, *top_matches]
+
             covered_ranges: List[Tuple[int, int]] = []
             emitted_segments = []
             emitted_sentence_match = False
@@ -276,8 +290,7 @@ class SimilarityService:
                 if (
                     segments
                     and score >= threshold
-                    and self._normalize_exact_text(target_sentence)
-                    == self._normalize_exact_text(reference_sentence)
+                    and normalized == self._normalize_exact_text(reference_sentence)
                 ):
                     emitted_segments = []
                     covered_ranges = [(0, len(target_sentence))]
@@ -350,8 +363,7 @@ class SimilarityService:
             reference = best_sentence_match["reference"]
             reference_sentence = reference.get("sentence", "")
             if (
-                self._normalize_exact_text(target_sentence)
-                != self._normalize_exact_text(reference_sentence)
+                normalized != self._normalize_exact_text(reference_sentence)
             ):
                 continue
 

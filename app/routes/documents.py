@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends, Body, status
 from sqlalchemy.orm import Session
-from sqlalchemy import text
+from sqlalchemy import or_, text
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -30,9 +30,10 @@ from app.services.document_index_service import DocumentIndexService
 from app.services.document_structure_service import DocumentStructureService
 from app.services.document_text_service import DocumentTextService
 from app.services.check_queue_service import CheckQueueService
-from app.services.repository_policy_service import comparison_source_filters, is_comparison_source
+from app.services.repository_import_service import IMPORT_LOCK, stored_pdf_checksum
+from app.services.repository_policy_service import active_alumni_filters, comparison_source_filters, is_comparison_source
 from app.services.error_service import (
-    CHUNK_ERROR, DELETE_ERROR, EMBEDDING_ERROR, REINDEX_ERROR, TEXT_ERROR,
+    CHUNK_ERROR, DELETE_ERROR, EMBEDDING_ERROR, REINDEX_ERROR, TEXT_ERROR, CodedHTTPError,
     public_error_message, report_error,
 )
 
@@ -203,9 +204,9 @@ async def _store_uploaded_document(
             while chunk := await file.read(1024 * 1024):
                 total_bytes += len(chunk)
                 if total_bytes > MAX_UPLOAD_BYTES:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"Ukuran file melebihi batas {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
+                    raise CodedHTTPError(
+                        413, f"Ukuran file PDF melebihi batas {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB.",
+                        "pdf_too_large",
                     )
                 buffer.write(chunk)
                 content_digest.update(chunk)
@@ -227,15 +228,15 @@ async def _store_uploaded_document(
             }:
                 status_code = 503
             logger.info(
-                "Menolak upload %s karena struktur %s: %s",
-                original_filename,
-                structure_validation["error_code"],
-                structure_validation["message"],
+                "Menolak unggahan PDF tipe=%s code=%s", clean_type, error_code,
             )
-            raise HTTPException(
-                status_code=status_code,
-                detail=structure_validation["message"],
+            chapter_fields = ("document_type", "expected_chapters", "detected_chapters",
+                              "missing_chapters", "unexpected_chapters", "chapters_in_document_order")
+            chapter_validation = {key: structure_validation[key] for key in chapter_fields if key in structure_validation}
+            raise CodedHTTPError(
+                status_code, structure_validation["message"], error_code,
                 headers={"Retry-After": "5"} if status_code in {429, 503} else None,
+                fields={"chapter_validation": chapter_validation} if chapter_validation else None,
             )
 
         # A student-owned upload can never become a comparison source, even
@@ -244,6 +245,8 @@ async def _store_uploaded_document(
         if not is_alumni_import:
             repository_status = REPOSITORY_STATUS_DRAFT
         sha256 = content_digest.hexdigest()
+        if is_alumni_import:
+            await _reject_duplicate_repository_upload(db, clean_type, sha256)
         if use_minio:
             storage = pdf_storage.get_minio_storage()
             prefix = f"repository/{clean_type}" if is_alumni_import else "student-uploads"
@@ -298,6 +301,30 @@ async def _store_uploaded_document(
     finally:
         if staging is not None:
             staging.cleanup()
+
+
+async def _reject_duplicate_repository_upload(db: Session, document_type: str, sha256: str) -> None:
+    # The same key protects batch imports. This lock lives through the PDF write
+    # and row commit so concurrent uploads cannot both admit the same content.
+    if db.get_bind().dialect.name == "postgresql" and not db.scalar(
+        text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": IMPORT_LOCK},
+    ):
+        raise CodedHTTPError(409, "Pengunggahan repositori lain sedang berjalan. Coba lagi.", "repository_upload_busy")
+
+    active = db.query(Document.id, Document.file_path).filter(
+        *active_alumni_filters(), Document.document_type == document_type,
+    )
+    duplicate = active.filter(Document.content_sha256 == sha256).first()
+    if duplicate is None:
+        legacy = active.filter(or_(Document.content_sha256.is_(None), Document.content_sha256 == "")).all()
+        for candidate in legacy:
+            digest = await run_in_threadpool(stored_pdf_checksum, candidate.file_path, UPLOAD_DIR, MAX_UPLOAD_BYTES)
+            if digest == sha256:
+                duplicate = candidate
+                break
+
+    if duplicate is not None:
+        raise CodedHTTPError(409, "PDF yang sama sudah ada di repositori untuk jenis ini.", "repository_duplicate")
 
 @router.post("/upload")
 async def upload_document(

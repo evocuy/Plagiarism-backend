@@ -120,6 +120,16 @@ def test_table_of_contents_cannot_replace_missing_body_chapters(tmp_path):
     assert result["missing_chapters"] == [1, 2, 3]
 
 
+def test_daftar_isi_in_body_does_not_hide_chapter(tmp_path):
+    path = make_pdf(tmp_path / "proposal.pdf", (
+        *PROPOSAL_PAGES[:2],
+        PROPOSAL_PAGES[2] + "\nPengujian daftar isi dilakukan pada modul pembaca dokumen.",
+    ))
+    result = DocumentStructureService().validate_pdf_structure(path, "proposal")
+    assert result["is_valid"] is True
+    assert result["detected_chapters"] == [1, 2, 3]
+
+
 def test_actually_unreadable_pdf_still_fails_validation(tmp_path):
     path = tmp_path / "not-a-pdf.pdf"
     path.write_bytes(b"%PDF-1.7\ninvalid PDF data")

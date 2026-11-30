@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
+PDF_UPLOAD_PATHS = frozenset({"/api/documents/upload", "/api/documents/upload-and-check"})
+
+
 def _positive_setting(name: str, default: int) -> int:
     try:
         value = int(os.getenv(name, str(default)))
@@ -71,6 +74,11 @@ class RequestLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        body_limit_message = (
+            "Ukuran unggahan PDF melebihi batas yang diizinkan."
+            if scope.get("path", "").rstrip("/") in PDF_UPLOAD_PATHS
+            else "Ukuran request melebihi batas yang diizinkan."
+        )
         length_headers = [
             value for name, value in scope.get("headers", [])
             if name.lower() == b"content-length"
@@ -85,7 +93,7 @@ class RequestLimitMiddleware:
                 await self._reject(send, 400, "Content-Length tidak valid.")
                 return
             if declared_length > self.settings.max_body_bytes:
-                await self._reject(send, 413, "Ukuran request melebihi batas yang diizinkan.")
+                await self._reject(send, 413, body_limit_message)
                 return
 
         # No await between admission check and increment: one ASGI event loop
@@ -106,7 +114,7 @@ class RequestLimitMiddleware:
                         body = event.get("body", b"")
                         total += len(body)
                         if total > self.settings.max_body_bytes:
-                            await self._reject(send, 413, "Ukuran request melebihi batas yang diizinkan.")
+                            await self._reject(send, 413, body_limit_message)
                             return
                         chunks.append(body)
                         if not event.get("more_body", False):

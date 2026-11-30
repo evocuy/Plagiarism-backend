@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 from contextlib import ExitStack
 from pathlib import Path
@@ -19,6 +20,7 @@ from app.services.pdf_service import PDFService, UPLOAD_DIR
 
 LOGO_PATH = Path(__file__).resolve().parents[1] / "assets" / "campus-logo.png"
 WATERMARK_VERSION = b"campus-watermark-v1-opacity-0.12"
+logger = logging.getLogger(__name__)
 
 
 def render_watermarked_pdf(source: Path, output: Path, logo: Path = LOGO_PATH) -> None:
@@ -93,20 +95,26 @@ class WatermarkService:
                 for chunk in iter(lambda: original.read(1024 * 1024), b""):
                     digest.update(chunk)
             filename = f"{digest.hexdigest()}.pdf"
-            storage = pdf_storage.get_minio_storage() if pdf_storage.minio_enabled() else None
-            if storage is not None:
-                directory = None
-                output = storage.reference(f"watermark-cache/{filename}")
-                if storage.exists(output):
-                    return output
-            else:
-                directory = self.upload_dir / "watermarked"
-                directory.mkdir(exist_ok=True)
-                output = directory / filename
-                if output.is_file():
-                    return output
+            local_path = self.upload_dir / "watermarked" / filename
+            if local_path.is_file():
+                return local_path
+
+            storage = None
+            if pdf_storage.minio_enabled():
+                try:
+                    storage = pdf_storage.get_minio_storage()
+                    reference = storage.reference(f"watermark-cache/{filename}")
+                    if storage.exists(reference):
+                        return reference
+                except pdf_storage.PDFStorageError as exc:
+                    logger.warning("operation=watermark_minio_cache_unavailable storage_detail=%s", exc.diagnostic())
+                    storage = None
             # Unique temporary files + atomic replace prevent serving partial
             # PDFs when two requests first generate the same source at once.
+            directory = None
+            if storage is None:
+                directory = local_path.parent
+                directory.mkdir(parents=True, exist_ok=True)
             handle, temporary = tempfile.mkstemp(suffix=".pdf", dir=directory)
             os.close(handle)
             temporary_path = Path(temporary)
@@ -118,11 +126,18 @@ class WatermarkService:
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
                 cwd=str(Path(__file__).resolve().parents[2]),
             )
-            if storage is not None:
-                storage.upload(output, temporary_path)
-            else:
-                os.replace(temporary_path, output)
-            return output
+            if storage is None:
+                temporary_path.replace(local_path)
+                return local_path
+
+            size, digest = pdf_storage.file_identity(temporary_path)
+            try:
+                storage.upload_verified(reference, temporary_path, size=size, sha256=digest)
+                return reference
+            except pdf_storage.PDFStorageError as exc:
+                logger.warning("operation=watermark_minio_fallback storage_detail=%s", exc.diagnostic())
+            pdf_storage.store_local_pdf(temporary_path, local_path)
+            return local_path
         except subprocess.TimeoutExpired:
             raise HTTPException(504, "Pembuatan PDF melewati batas waktu. Silakan coba lagi.") from None
         except (OSError, subprocess.SubprocessError, ValueError, pdf_storage.PDFStorageError):

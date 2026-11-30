@@ -98,7 +98,8 @@ class SimilarityResultService:
                 }
             )
         source_documents.sort(
-            key=lambda source: (source["title"].casefold(), str(source["document_id"] or ""))
+            key=lambda source: (-source["matched_word_count"], -source["match_count"],
+                                source["title"].casefold(), str(source["document_id"] or ""))
         )
 
         return {

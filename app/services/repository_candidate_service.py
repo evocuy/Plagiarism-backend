@@ -227,12 +227,13 @@ class RepositoryCandidateService:
                 "reason": "embedding_model_not_configured",
             }
 
-        # Old embeddings still contain headings. Until every eligible source
-        # has current chunks, use lexical retrieval, which refreshes the caches.
-        if any(
+        # Version 3 already filtered headings. Its smaller set of chunks
+        # remains usable for ranking while selected PDFs upgrade to version 4.
+        target_version = (getattr(target_document, "extraction_metadata", None) or {}).get("chunk_extraction_version")
+        if target_version != PDF_EXTRACTION_VERSION or any(
             (getattr(document, "extraction_metadata", None) or {}).get("chunk_extraction_version")
-            != PDF_EXTRACTION_VERSION
-            for document in [target_document, *repository_documents]
+            not in (3, PDF_EXTRACTION_VERSION)
+            for document in repository_documents
         ):
             return {**empty_result, "reason": "chunk_extraction_version_outdated"}
 

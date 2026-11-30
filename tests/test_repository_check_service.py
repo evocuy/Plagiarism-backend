@@ -173,6 +173,15 @@ def test_repository_check_uses_only_published_same_type_external_sources():
         document_type="skripsi",
         file_path="eligible-ownerless.pdf",
         repository_status="published",
+        content_sha256="a" * 64,
+    )
+    duplicate = Document(
+        source_origin="alumni",
+        title="duplicate.pdf",
+        document_type="skripsi",
+        file_path="duplicate.pdf",
+        repository_status="published",
+        content_sha256=eligible_ownerless_source.content_sha256,
     )
     draft_source = Document(
         user_id=other_owner.id,
@@ -208,6 +217,7 @@ def test_repository_check_uses_only_published_same_type_external_sources():
             target,
             eligible_student_source,
             eligible_ownerless_source,
+            duplicate,
             draft_source,
             other_type_source,
             same_owner_source,
@@ -233,6 +243,7 @@ def test_repository_check_uses_only_published_same_type_external_sources():
     assert result["total_repository_checked"] == 1
     assert {item["repository_document_id"] for item in result["matches"]} == expected_source_ids
     assert persisted_source_ids == expected_source_ids
+    assert get_check_matches(result["check_id"], current_user=owner, db=db)["total_repository_available"] == 1
 
 
 def test_proposal_stays_without_comparison_sources_when_only_alumni_theses_exist():
@@ -358,6 +369,11 @@ def test_status_endpoint_returns_progress_only_to_the_check_owner():
     assert payload["progress"] == 55
     assert payload["stage"] == "comparing_documents"
     assert payload["is_finished"] is False
+    assert payload["queue_position"] is None
+
+    check.status = "pending"
+    db.commit()
+    assert get_check_processing_status(check.id, current_user=owner, db=db)["queue_position"] == 1
 
     try:
         get_check_processing_status(check.id, current_user=other_student, db=db)
@@ -439,6 +455,7 @@ def test_matches_endpoint_returns_final_payload_after_progress_completes():
     assert payload["status"] == "completed"
     assert payload["target_document"] == "target.pdf"
     assert payload["highest_similarity_percentage"] == "81.6%"
+    assert payload["similarity_metric"] == "max_document_tfidf_cosine"
     assert payload["total_repository_checked"] == 1
     assert payload["total_repository_available"] == 1
     assert payload["matches"] == [
@@ -506,7 +523,8 @@ def test_top_matches_endpoint_returns_only_three_highest_sources_for_history():
             SimilarityMatch(
                 result_id=result.id,
                 source_text="Kalimat sumber.",
-                submitted_text="Kalimat target.",
+                submitted_text=("Teks terpanjang paling banyak ditemukan dalam sumber ini."
+                                if source.id == sources[0].id else "Kalimat target."),
                 similarity_score=0.9,
                 page_number=2,
             )
@@ -515,6 +533,8 @@ def test_top_matches_endpoint_returns_only_three_highest_sources_for_history():
 
     payload = get_check_top_matches(check.id, current_user=owner, db=db)
     history = get_check_history(current_user=owner, db=db)
+    evidence = get_check_matches(check.id, current_user=owner, db=db)["highlight_summary"]["source_documents"]
+    assert evidence[0]["document_id"] == sources[0].id and evidence[0]["similarity_rank"] == 4
 
     assert payload["total_repository_checked"] == 4
     assert payload["top_match_count"] == 3

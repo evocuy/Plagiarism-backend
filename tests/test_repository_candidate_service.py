@@ -51,6 +51,21 @@ def test_old_heading_embeddings_cannot_drive_candidate_selection():
     assert result["reason"] == "chunk_extraction_version_outdated"
 
 
+def test_version_three_repository_vectors_remain_eligible_during_upgrade():
+    target = FakeDocument(1, "target.pdf")
+    source = FakeDocument(2, "source.pdf")
+    source.extraction_metadata = {"chunk_extraction_version": 3}
+    service = RepositoryCandidateService()
+    service.embedding_service.model = "test-model"
+    service._fetch_embedded_target_chunks = lambda *_args: []
+    result = service._rank_semantic_candidates(
+        target_document=target, repository_documents=[source],
+        documents_by_id={source.id: source}, db=object(), top_k=1,
+        min_score=0.0, target_chunk_count=1,
+    )
+    assert result["reason"] == "target_embeddings_not_indexed"
+
+
 def test_find_candidates_prefers_repository_documents_with_similar_chunks():
     target = FakeDocument(1, "target.pdf")
     similar_repo = FakeDocument(2, "similar.pdf")

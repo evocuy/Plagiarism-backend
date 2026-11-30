@@ -126,3 +126,25 @@ Respons validasi 422 tetap menyediakan detail dengan type/loc/msg, sambil
 menghilangkan input dan ctx agar password/nilai request tidak dipantulkan.
 Error autentikasi, batas kuota, dan pesan validasi PDF yang memang aman tetap
 memakai status/pesan bisnisnya.
+
+## Integrasi hasil QA T3
+
+- Detail pengecekan mengembalikan `403 check_forbidden` atau `404 check_not_found`.
+  Tampilkan `detail` dari API. Untuk pengecekan yang masih berjalan, gunakan
+  status dari endpoint `/status` dan `queue_position` selama `pending`.
+- Penolakan validasi PDF membawa `error_code` dan, jika tersedia, `chapter_validation`
+  berisi jenis dokumen serta BAB yang diharapkan, terdeteksi, dan hilang. Upload
+  repositori yang identik dengan dokumen alumni aktif bertipe sama mengembalikan
+  `409 repository_duplicate`.
+- Pada `403 csrf_token_invalid`, ambil ulang `/api/auth/csrf` dengan cookie dan
+  ulangi paling banyak satu kali setelah memastikan akun dan mode sesi masih
+  sama. Untuk `/api/auth/refresh`, gunakan `refresh_csrf_token`. Untuk upload
+  dan operasi sesi biasa, gunakan `csrf_token`. Saat akun atau mode sesi
+  berganti, perbarui identitas dan kedua token dari respons autentikasi.
+  Untuk mengetes dua akun bersamaan, pakai profil browser terpisah.
+  `csrf_origin_rejected` menunjukkan origin permintaan perlu diperiksa.
+- `similarity_metric: max_document_tfidf_cosine` berarti kemiripan tertinggi
+  dengan satu pembanding dari kandidat yang diperiksa. `highlight_summary.source_documents`
+  diurutkan menurut jumlah kata cocok, lalu jumlah potongan cocok. `similarity_rank`
+  menunjukkan peringkat berdasarkan skor dokumen. Gunakan URL watermark dari
+  endpoint `/top-matches` untuk tiga dokumen dengan skor tertinggi.

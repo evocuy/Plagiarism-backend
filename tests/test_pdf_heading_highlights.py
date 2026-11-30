@@ -85,6 +85,16 @@ def test_phrase_in_heading_and_body_only_highlights_body(tmp_path, monkeypatch):
     assert rectangles[0].y0 > 150
 
 
+def test_three_word_sentence_in_copied_body_is_highlighted(tmp_path, monkeypatch):
+    sentence = "Pengamatan lapangan berlangsung."
+    source = make_pdf(tmp_path / "source.pdf", [(72, "BAB I"), (180, sentence)])
+    service = PDFService()
+    chunks = service.extract_sentences_with_pages(source)
+    matches = SimilarityService().find_sentence_matches(chunks, chunks, "source.pdf")
+    assert [match["sentence"] for match in matches] == [sentence]
+    assert len(annotation_rects(highlighted_pdf(service, source, matches, tmp_path, monkeypatch))) == 1
+
+
 def test_page_positions_select_only_second_identical_body_sentence(tmp_path, monkeypatch):
     sentence = "Sistem informasi akademik mengelola data mahasiswa."
     path = make_pdf(tmp_path / "target.pdf", [(180, sentence), (220, sentence)])

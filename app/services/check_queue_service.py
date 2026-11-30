@@ -262,14 +262,15 @@ class CheckQueueService:
             or 0
         )
         queued_at = check_record.queued_at or check_record.created_at or self.now_provider()
+        queue_time = func.coalesce(PlagiarismCheck.queued_at, PlagiarismCheck.created_at)
         earlier_or_same_pending = (
             db.query(func.count(PlagiarismCheck.id))
             .filter(
                 PlagiarismCheck.status == PENDING_STATUS,
                 or_(
-                    PlagiarismCheck.queued_at < queued_at,
+                    queue_time < queued_at,
                     and_(
-                        PlagiarismCheck.queued_at == queued_at,
+                        queue_time == queued_at,
                         PlagiarismCheck.id <= check_record.id,
                     ),
                 ),

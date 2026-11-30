@@ -3,13 +3,16 @@
 from app.models.schemas import Document, REPOSITORY_STATUS_PUBLISHED
 
 
-def comparison_source_filters() -> tuple:
+def active_alumni_filters() -> tuple:
     return (
         Document.deleted_at.is_(None),
-        Document.repository_status == REPOSITORY_STATUS_PUBLISHED,
         Document.source_origin == "alumni",
         Document.user_id.is_(None),
     )
+
+
+def comparison_source_filters() -> tuple:
+    return (*active_alumni_filters(), Document.repository_status == REPOSITORY_STATUS_PUBLISHED)
 
 
 def is_comparison_source(document: Document) -> bool:
