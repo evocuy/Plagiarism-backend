@@ -58,7 +58,7 @@ services:
 
   check-worker:
     build: .
-    container_name: plagiarism-check-worker
+    scale: 2
     restart: always
     user: "10001:10001"
     init: true
