@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
+import subprocess
 from contextlib import contextmanager
+from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +24,17 @@ OBJECT_SCHEME = "minio://"
 OBJECT_PREFIX = "plagiarism/"
 CHUNK_SIZE = 1024 * 1024
 TRANSIENT_STORAGE_STATUSES = (502, 503, 504)
+MAX_SINGLE_PUT_BYTES = 5_000_000_000
+CURL_TRANSFER_TIMEOUT = 45
+# Partial response, timeout, empty response, and socket send/receive failures.
+TRANSIENT_CURL_EXIT_CODES = (18, 28, 52, 55, 56)
+
+
+class _CurlPutError(OSError):
+    def __init__(self, exit_code: int, status_code: int):
+        super().__init__("curl PUT failed")
+        self.exit_code = exit_code
+        self.status_code = status_code
 
 
 class PDFStorageError(RuntimeError):
@@ -48,6 +62,8 @@ class PDFStorageError(RuntimeError):
             status = cause._code if isinstance(cause, InvalidResponseError) else getattr(cause, "status_code", None)
         if isinstance(status, int) and 100 <= status <= 599:
             result["http_status"] = status
+        if isinstance(cause, _CurlPutError):
+            result["curl_exit_code"] = cause.exit_code
         reason = cause.reason if isinstance(cause, MaxRetryError) else cause
         if isinstance(reason, ProtocolError) and len(reason.args) > 1:
             reason = reason.args[1]
@@ -133,9 +149,10 @@ def close_object(response) -> None:
 
 
 class MinioPDFStorage:
-    def __init__(self, client: Minio, bucket: str):
+    def __init__(self, client: Minio, bucket: str, *, curl_executable: str | None = None):
         self.client = client
         self.bucket = bucket
+        self.curl_executable = curl_executable
 
     def reference(self, key: str) -> str:
         reference = f"{OBJECT_SCHEME}{self.bucket}/{OBJECT_PREFIX}{key}"
@@ -153,8 +170,32 @@ class MinioPDFStorage:
     def upload(self, reference: str, path: Path) -> None:
         key = self.object_key(reference)
         with _storage_errors("put_object"):
-            self.client.fput_object(self.bucket, key, str(path), content_type="application/pdf",
-                                    num_parallel_uploads=1)
+            if self.curl_executable and path.stat().st_size <= MAX_SINGLE_PUT_BYTES:
+                self._upload_with_curl(self.curl_executable, key, path)
+            else:
+                self.client.fput_object(self.bucket, key, str(path), content_type="application/pdf",
+                                        num_parallel_uploads=1)
+
+    def _upload_with_curl(self, executable: str, key: str, path: Path) -> None:
+        signed_url = self.client.presigned_put_object(self.bucket, key, expires=timedelta(minutes=5))
+        try:
+            result = subprocess.run(
+                [executable, "--disable", "--silent", "--globoff", "--noproxy", "*",
+                 "--proto", "=http,https", "--http1.1", "--connect-timeout", "5",
+                 "--max-time", str(CURL_TRANSFER_TIMEOUT), "--header", "Expect:",
+                 "--header", "Content-Type: application/pdf", "--output", os.devnull,
+                 "--write-out", "%{http_code}", "--upload-file", str(path.resolve()), "--config", "-"],
+                # Keep the signed URL out of the process arguments and logs.
+                input=f"url = {json.dumps(signed_url)}\n", encoding="utf-8",
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+                timeout=CURL_TRANSFER_TIMEOUT + 5,
+            )
+        except subprocess.TimeoutExpired:
+            raise _CurlPutError(28, 0) from None
+        status = result.stdout.strip()
+        status_code = int(status) if re.fullmatch(r"[0-9]{3}", status) else 0
+        if result.returncode != 0 or not 200 <= status_code < 300:
+            raise _CurlPutError(result.returncode, status_code)
 
     def upload_verified(self, reference: str, path: Path, *, size: int, sha256: str) -> None:
         for last_attempt in (False, True):
@@ -165,8 +206,11 @@ class MinioPDFStorage:
                 cause = exc.__context__
                 if isinstance(cause, MaxRetryError):
                     cause = cause.reason
-                if (not isinstance(cause, (ProtocolError, ReadTimeoutError, ConnectionResetError, TimeoutError))
-                        and exc.diagnostic().get("http_status") not in TRANSIENT_STORAGE_STATUSES):
+                interrupted = isinstance(cause, (ProtocolError, ReadTimeoutError, ConnectionResetError, TimeoutError))
+                if isinstance(cause, _CurlPutError):
+                    interrupted = (cause.exit_code in TRANSIENT_CURL_EXIT_CODES
+                                   and (cause.status_code == 0 or 200 <= cause.status_code < 300))
+                if not interrupted and exc.diagnostic().get("http_status") not in TRANSIENT_STORAGE_STATUSES:
                     raise
                 put_error = exc
 
@@ -256,4 +300,4 @@ def get_minio_storage() -> MinioPDFStorage:
         )
     except ValueError:
         raise PDFStorageError("Endpoint atau nama bucket MinIO tidak valid.") from None
-    return MinioPDFStorage(client, bucket)
+    return MinioPDFStorage(client, bucket, curl_executable=shutil.which("curl"))

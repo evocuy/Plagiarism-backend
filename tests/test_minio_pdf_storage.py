@@ -408,6 +408,56 @@ def test_storage_error_keeps_safe_diagnostics_for_operators(tmp_path, storage, m
     assert "synthetic internal detail" not in str(error.value)
 
 
+@pytest.mark.parametrize(("first_http_status", "first_exit_code", "expected_puts"), [
+    ("000", 28, 2), ("403", 0, 1),
+])
+def test_curl_upload_keeps_signed_url_private_and_retries_transport_error(
+    tmp_path, storage, monkeypatch, first_http_status, first_exit_code, expected_puts,
+):
+    path = make_pdf(tmp_path / "source.pdf")
+    reference = storage.reference("highlights/synthetic.pdf")
+    key = storage.object_key(reference)
+    signed_url = f"https://minio.invalid/{storage.bucket}/{key}?X-Amz-Signature=synthetic"
+    monkeypatch.setattr(storage, "curl_executable", "synthetic-curl")
+    monkeypatch.setattr(storage.client, "presigned_put_object", lambda *_args, **_kwargs: signed_url, raising=False)
+    attempts = []
+
+    def curl(args, **kwargs):
+        assert args[0:2] == ["synthetic-curl", "--disable"]
+        assert args[-2:] == ["--config", "-"]
+        assert all("X-Amz-Signature" not in arg for arg in args)
+        assert kwargs["input"] == f'url = "{signed_url}"\n'
+        assert kwargs["stderr"] == pdf_storage.subprocess.DEVNULL
+        assert Path(args[args.index("--upload-file") + 1]) == path.resolve()
+        attempts.append(key)
+        if len(attempts) == 1:
+            return SimpleNamespace(returncode=first_exit_code, stdout=first_http_status)
+        storage.client.files[storage.bucket, key] = path.read_bytes()
+        return SimpleNamespace(returncode=0, stdout="200")
+
+    monkeypatch.setattr(pdf_storage.subprocess, "run", curl)
+    size, digest = pdf_storage.file_identity(path)
+    if first_http_status == "403":
+        with pytest.raises(pdf_storage.PDFStorageError) as error:
+            storage.upload_verified(reference, path, size=size, sha256=digest)
+        assert error.value.diagnostic()["http_status"] == 403
+        assert "X-Amz-Signature" not in str(error.value)
+    else:
+        storage.upload_verified(reference, path, size=size, sha256=digest)
+        assert storage.verify(reference, size, digest)
+    assert attempts == [key] * expected_puts
+
+
+def test_curl_upload_keeps_sdk_for_files_requiring_multipart(tmp_path, storage, monkeypatch):
+    path = make_pdf(tmp_path / "source.pdf")
+    size, digest = pdf_storage.file_identity(path)
+    monkeypatch.setattr(storage, "curl_executable", "synthetic-curl")
+    monkeypatch.setattr(pdf_storage, "MAX_SINGLE_PUT_BYTES", size - 1)
+    reference = storage.reference("repository/skripsi/synthetic.pdf")
+    storage.upload_verified(reference, path, size=size, sha256=digest)
+    assert storage.verify(reference, size, digest)
+
+
 def test_migration_verifies_references_before_cleaning_local_files(tmp_path, storage, db):
     source = make_pdf(tmp_path / "repository" / "proposal" / "source.pdf")
     highlight = make_pdf(tmp_path / "highlighted" / "result.pdf")
