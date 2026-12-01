@@ -14,12 +14,13 @@ from minio import Minio
 from minio.error import InvalidResponseError, MinioException, S3Error
 from minio.helpers import check_bucket_name
 from urllib3 import PoolManager, Retry, Timeout
-from urllib3.exceptions import HTTPError
+from urllib3.exceptions import HTTPError, MaxRetryError, ProtocolError, ReadTimeoutError
 
 
 OBJECT_SCHEME = "minio://"
 OBJECT_PREFIX = "plagiarism/"
 CHUNK_SIZE = 1024 * 1024
+TRANSIENT_STORAGE_STATUSES = (502, 503, 504)
 
 
 class PDFStorageError(RuntimeError):
@@ -47,7 +48,10 @@ class PDFStorageError(RuntimeError):
             status = cause._code if isinstance(cause, InvalidResponseError) else getattr(cause, "status_code", None)
         if isinstance(status, int) and 100 <= status <= 599:
             result["http_status"] = status
-        if reason := getattr(cause, "reason", None):
+        reason = cause.reason if isinstance(cause, MaxRetryError) else cause
+        if isinstance(reason, ProtocolError) and len(reason.args) > 1:
+            reason = reason.args[1]
+        if isinstance(reason, BaseException) and reason is not cause:
             result["transport_error_type"] = type(reason).__name__
         return result
 
@@ -153,13 +157,33 @@ class MinioPDFStorage:
                                     num_parallel_uploads=1)
 
     def upload_verified(self, reference: str, path: Path, *, size: int, sha256: str) -> None:
-        try:
-            self.upload(reference, path)
-            verified = self.verify(reference, size, sha256)
-        except FileNotFoundError as exc:
-            raise PDFStorageError("PDF tidak ditemukan setelah diunggah.", operation="verify_object") from exc
-        if not verified:
-            raise PDFStorageError("Salinan PDF tidak sesuai.", operation="verify_object")
+        for last_attempt in (False, True):
+            put_error = None
+            try:
+                self.upload(reference, path)
+            except PDFStorageError as exc:
+                cause = exc.__context__
+                if isinstance(cause, MaxRetryError):
+                    cause = cause.reason
+                if (not isinstance(cause, (ProtocolError, ReadTimeoutError, ConnectionResetError, TimeoutError))
+                        and exc.diagnostic().get("http_status") not in TRANSIENT_STORAGE_STATUSES):
+                    raise
+                put_error = exc
+
+            # A disconnected client can miss a successful PUT response.
+            # Verify the object before deciding whether to resend it.
+            try:
+                if self.verify(reference, size, sha256):
+                    return
+            except FileNotFoundError:
+                verification_message = "PDF tidak ditemukan setelah diunggah."
+            else:
+                verification_message = "Salinan PDF tidak sesuai."
+
+            if last_attempt:
+                if put_error is not None:
+                    raise put_error
+                raise PDFStorageError(verification_message, operation="verify_object")
 
     def exists(self, reference: str) -> bool:
         key = self.object_key(reference)
@@ -224,7 +248,10 @@ def get_minio_storage() -> MinioPDFStorage:
             endpoint, access_key=access_key, secret_key=secret_key, secure=secure,
             http_client=PoolManager(
                 timeout=Timeout(connect=5, read=30),
-                retries=Retry(total=1, backoff_factor=0.2, status_forcelist=(502, 503, 504)),
+                retries=Retry(
+                    total=1, backoff_factor=0.2, status_forcelist=TRANSIENT_STORAGE_STATUSES,
+                    allowed_methods=Retry.DEFAULT_ALLOWED_METHODS - {"PUT"},
+                ),
             ),
         )
     except ValueError:

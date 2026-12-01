@@ -216,8 +216,7 @@ def test_student_upload_falls_back_and_keeps_queue_consistent(
         if key.startswith("plagiarism/student-uploads/"):
             if storage_failure == "object_missing":
                 return None
-            # The SDK can lose the response after the server has written the object.
-            real_put(bucket, key, filename, **kwargs)
+            storage.client.files[bucket, key] = b"incomplete object"
             raise ProtocolError("synthetic write failure", ConnectionResetError())
         return real_put(bucket, key, filename, **kwargs)
 
@@ -360,15 +359,46 @@ def test_pdf_validation_response_identifies_wrong_type_and_missing_chapters(envi
     assert list(tmp_path.iterdir()) == [tmp_path / "proposal.pdf"]
 
 
+@pytest.mark.parametrize(("first_outcome", "expected_puts"), [
+    ("reset_before_store", 2), ("acknowledged_without_object", 2), ("response_lost_after_store", 1),
+])
+def test_verified_upload_recovers_from_an_uncertain_put(tmp_path, storage, monkeypatch, first_outcome, expected_puts):
+    path = make_pdf(tmp_path / "source.pdf")
+    reference = storage.reference("highlights/synthetic.pdf")
+    real_put = storage.client.fput_object
+    attempts = []
+
+    def put(bucket, key, filename, **kwargs):
+        attempts.append(key)
+        if len(attempts) == 1:
+            if first_outcome == "acknowledged_without_object":
+                return
+            if first_outcome == "response_lost_after_store":
+                real_put(bucket, key, filename, **kwargs)
+            raise ProtocolError("synthetic reset", ConnectionResetError())
+        real_put(bucket, key, filename, **kwargs)
+
+    monkeypatch.setattr(storage.client, "fput_object", put)
+    size, digest = pdf_storage.file_identity(path)
+    storage.upload_verified(reference, path, size=size, sha256=digest)
+    assert attempts == [storage.object_key(reference)] * expected_puts
+    assert storage.verify(reference, size, digest)
+
+
 def test_storage_error_keeps_safe_diagnostics_for_operators(tmp_path, storage, monkeypatch):
+    attempts = []
+
     def deny(*args, **kwargs):
+        attempts.append(1)
         raise S3Error(SimpleNamespace(status=403), "AccessDenied", "synthetic internal detail",
                       "/private-object", "synthetic-request-id", None)
 
     monkeypatch.setattr(storage.client, "fput_object", deny)
     path = make_pdf(tmp_path / "source.pdf")
+    size, digest = pdf_storage.file_identity(path)
     with pytest.raises(pdf_storage.PDFStorageError) as error:
-        storage.upload(storage.reference("repository/proposal/example.pdf"), path)
+        storage.upload_verified(storage.reference("repository/proposal/example.pdf"), path, size=size, sha256=digest)
+    assert len(attempts) == 1
     assert error.value.diagnostic() == {
         "storage_operation": "put_object",
         "storage_error_type": "S3Error",

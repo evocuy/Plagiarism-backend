@@ -251,22 +251,21 @@ async def _store_uploaded_document(
             storage = pdf_storage.get_minio_storage()
             prefix = f"repository/{clean_type}" if is_alumni_import else "student-uploads"
             stored_reference = storage.reference(f"{prefix}/{upload_id}.pdf")
-            if is_alumni_import:
-                await run_in_threadpool(storage.upload, stored_reference, file_path)
-            else:
+            try:
+                await run_in_threadpool(storage.upload_verified, stored_reference, file_path,
+                                        size=total_bytes, sha256=sha256)
+            except pdf_storage.PDFStorageError as exc:
+                if is_alumni_import:
+                    raise
+                logger.warning("operation=student_upload_minio_fallback exception_type=%s storage_detail=%s",
+                               type(exc).__name__, exc.diagnostic())
+                minio_reference = stored_reference
+                local_path = UPLOAD_DIR / "student-uploads" / f"{upload_id}.pdf"
+                stored_reference = str(local_path)
                 try:
-                    await run_in_threadpool(storage.upload_verified, stored_reference, file_path,
-                                            size=total_bytes, sha256=sha256)
-                except pdf_storage.PDFStorageError as exc:
-                    logger.warning("operation=student_upload_minio_fallback exception_type=%s storage_detail=%s",
-                                   type(exc).__name__, exc.diagnostic())
-                    minio_reference = stored_reference
-                    local_path = UPLOAD_DIR / "student-uploads" / f"{upload_id}.pdf"
-                    stored_reference = str(local_path)
-                    try:
-                        await run_in_threadpool(pdf_storage.store_local_pdf, file_path, local_path)
-                    finally:
-                        await run_in_threadpool(_delete_managed_upload_file, minio_reference)
+                    await run_in_threadpool(pdf_storage.store_local_pdf, file_path, local_path)
+                finally:
+                    await run_in_threadpool(_delete_managed_upload_file, minio_reference)
         db_doc = Document(
             user_id=user_id,
             title=original_filename,

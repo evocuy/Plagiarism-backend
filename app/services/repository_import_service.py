@@ -134,7 +134,7 @@ class RepositoryImportService:
             with TemporaryDirectory(prefix="repository-import-") as directory:
                 staged = Path(directory) / "input.pdf"
                 copied = copy_pdf_atomically(candidate.path, staged, digest, self.max_bytes)
-                storage.upload(reference, staged)
+                storage.upload_verified(reference, staged, size=copied, sha256=digest)
             return reference, copied
 
         self._reserve_space(size)

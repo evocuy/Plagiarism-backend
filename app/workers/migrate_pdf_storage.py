@@ -74,10 +74,16 @@ def _record_column(kind):
 
 def _copy_pdf(entry, source, size, digest, storage, report, db, root) -> str:
     reference = storage.reference(entry.object_key(digest))
-    if not storage.exists(reference):
-        storage.upload(reference, source)
-    if not storage.verify(reference, size, digest):
-        return "verification_failed"
+    if storage.exists(reference):
+        if not storage.verify(reference, size, digest):
+            return "verification_failed"
+    else:
+        try:
+            storage.upload_verified(reference, source, size=size, sha256=digest)
+        except pdf_storage.PDFStorageError as exc:
+            if exc.operation == "verify_object":
+                return "verification_failed"
+            raise
 
     # Write the verified copy to the private journal before changing its
     # reference. Cleanup checks the committed reference again after a retry.
