@@ -7,8 +7,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database.session import Base
 from app.models.schemas import Document, PlagiarismCheck, User
-from app.routes import plagiarism as plagiarism_routes
+from app.routes import auth, plagiarism as plagiarism_routes
 from app.routes.auth import get_current_user
+from app.services.account_cache_control_service import AccountCacheControlMiddleware
+from test_auth_session import environment, login, request, token_from_set_cookie  # noqa: F401
 
 
 def _make_session():
@@ -106,6 +108,54 @@ def test_history_never_returns_the_server_side_file_path():
     assert history[0]["id"] == check.id
     assert history[0]["file_path"] == "pemilik.pdf"
     assert "/srv/" not in history[0]["file_path"]
+
+
+def test_account_history_and_check_resources_share_the_same_ownership_rule(environment, monkeypatch):
+    app, db = environment
+    monkeypatch.setenv("STUDENT_AUTH_PROVIDER", "local")
+    app.include_router(plagiarism_routes.router, prefix="/api/plagiarism")
+    app.add_middleware(AccountCacheControlMiddleware)
+    owner = db.query(User).filter_by(identifier="student").one()
+    other = _add_student(db, "other-student")
+    other.password = auth.password_hash.hash("password123")
+
+    _, owned = _add_document_and_check(db, owner)
+    _, legacy = _add_document_and_check(db, owner)
+    legacy.user_id = None
+    _, conflicting = _add_document_and_check(db, owner)
+    conflicting.user_id = other.id
+    _, other_owned = _add_document_and_check(db, other)
+    db.commit()
+
+    for identifier, visible_ids in (
+        (owner.identifier, {owned.id, legacy.id}),
+        (other.identifier, {other_owned.id}),
+        ("admin", {owned.id, legacy.id, conflicting.id, other_owned.id}),
+    ):
+        code, headers, _ = login(app, identifier)
+        assert code == 200
+        assert headers["cache-control"] == "private, no-store"
+        cookie = token_from_set_cookie(headers["set-cookie"])
+        code, headers, history = request(app, "GET", "/api/plagiarism/history", cookie=cookie)
+        assert code == 200
+        assert headers["cache-control"] == "private, no-store"
+        assert {check["id"] for check in history} == visible_ids
+
+        for check_id in (owned.id, legacy.id, conflicting.id, other_owned.id):
+            check_url = f"/api/plagiarism/check/{check_id}"
+            for action in ("status", "matches", "top-matches"):
+                code, headers, _ = request(app, "GET", f"{check_url}/{action}", cookie=cookie)
+                assert code == (200 if check_id in visible_ids else 403)
+                assert headers["cache-control"] == "private, no-store"
+            if check_id not in visible_ids:
+                for action in ("highlighted-pdf", "download-highlighted", "sources/1/pdf"):
+                    code, headers, _ = request(app, "GET", f"{check_url}/{action}", cookie=cookie)
+                    assert code == 403
+                    assert headers["cache-control"] == "private, no-store"
+
+    code, headers, _ = request(app, "GET", "/api/plagiarism/history")
+    assert code == 401
+    assert headers["cache-control"] == "private, no-store"
 
 
 def test_matches_reject_an_unrelated_student():

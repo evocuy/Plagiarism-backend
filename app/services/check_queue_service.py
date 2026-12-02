@@ -17,8 +17,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, text
 from sqlalchemy.orm import Session
 
-from app.models.schemas import PlagiarismCheck, User, utc_now
+from app.models.schemas import Document, PlagiarismCheck, User, utc_now
 from app.services.account_mode_service import can_choose_login_mode
+from app.services.check_ownership_service import student_check_filter
 
 
 PENDING_STATUS = "pending"
@@ -105,10 +106,22 @@ class CheckQueueService:
     def assert_can_enqueue(self, db: Session, user_id: int) -> None:
         """Reject a submission before its PDF is stored when limits are reached."""
         now = self.now_provider()
+        user = db.get(User, user_id)
+        owned_checks = db.query(func.count(PlagiarismCheck.id)).join(
+            Document, PlagiarismCheck.document_id == Document.id
+        )
+        ownership = student_check_filter(user_id)
+        if user and user.role in ("admin", "super_admin"):
+            # Admins can also check targets from the ownerless repository.
+            ownership = or_(
+                ownership,
+                and_(Document.user_id.is_(None), PlagiarismCheck.user_id == user_id),
+            )
+        owned_checks = owned_checks.filter(ownership)
+
         active_count = (
-            db.query(func.count(PlagiarismCheck.id))
-            .filter(
-                PlagiarismCheck.user_id == user_id,
+            owned_checks.filter(
+                Document.deleted_at.is_(None),
                 PlagiarismCheck.status.in_(ACTIVE_CHECK_STATUSES),
             )
             .scalar()
@@ -125,16 +138,12 @@ class CheckQueueService:
 
         day_start, next_day = self._quota_day_window(now)
         submitted_today = (
-            db.query(func.count(PlagiarismCheck.id))
-            .filter(
-                PlagiarismCheck.user_id == user_id,
-                PlagiarismCheck.created_at >= day_start,
-            )
+            owned_checks.filter(PlagiarismCheck.created_at >= day_start)
             .scalar()
             or 0
         )
         # Read the real DB account, never a client-supplied role/unlimited flag.
-        unlimited_daily = can_choose_login_mode(db.get(User, user_id))
+        unlimited_daily = can_choose_login_mode(user)
         if not unlimited_daily and submitted_today >= self.settings.daily_limit:
             retry_after = max(1, int((next_day - now).total_seconds()))
             raise HTTPException(

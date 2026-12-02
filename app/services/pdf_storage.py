@@ -3,21 +3,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 
 from minio import Minio
 from minio.error import InvalidResponseError, MinioException, S3Error
 from minio.helpers import check_bucket_name
 from urllib3 import PoolManager, Retry, Timeout
-from urllib3.exceptions import HTTPError, MaxRetryError, ProtocolError, ReadTimeoutError
+from urllib3.exceptions import HTTPError, MaxRetryError, ProtocolError
+from urllib3.exceptions import TimeoutError as HTTPTimeoutError
 
 
 OBJECT_SCHEME = "minio://"
@@ -26,8 +29,10 @@ CHUNK_SIZE = 1024 * 1024
 TRANSIENT_STORAGE_STATUSES = (502, 503, 504)
 MAX_SINGLE_PUT_BYTES = 5_000_000_000
 CURL_TRANSFER_TIMEOUT = 45
+STORAGE_RETRY_PAUSE_SECONDS = 0.25
 # Partial response, timeout, empty response, and socket send/receive failures.
 TRANSIENT_CURL_EXIT_CODES = (18, 28, 52, 55, 56)
+logger = logging.getLogger(__name__)
 
 
 class _CurlPutError(OSError):
@@ -43,6 +48,20 @@ class PDFStorageError(RuntimeError):
     def __init__(self, message: str, *, operation: str | None = None):
         super().__init__(message)
         self.operation = operation
+
+    @property
+    def retryable(self) -> bool:
+        if self.diagnostic().get("http_status") in TRANSIENT_STORAGE_STATUSES:
+            return True
+        cause = self.__context__
+        if isinstance(cause, MaxRetryError):
+            cause = cause.reason
+        if isinstance(cause, _CurlPutError):
+            return (
+                cause.exit_code in TRANSIENT_CURL_EXIT_CODES
+                and (cause.status_code == 0 or 200 <= cause.status_code < 300)
+            )
+        return isinstance(cause, (ProtocolError, HTTPTimeoutError, ConnectionError, TimeoutError))
 
     def diagnostic(self) -> dict[str, str | int]:
         """Return operator-safe fields for the CLI, without the SDK message."""
@@ -200,19 +219,17 @@ class MinioPDFStorage:
     def upload_verified(self, reference: str, path: Path, *, size: int, sha256: str) -> None:
         for last_attempt in (False, True):
             put_error = None
+            started = monotonic()
             try:
                 self.upload(reference, path)
             except PDFStorageError as exc:
-                cause = exc.__context__
-                if isinstance(cause, MaxRetryError):
-                    cause = cause.reason
-                interrupted = isinstance(cause, (ProtocolError, ReadTimeoutError, ConnectionResetError, TimeoutError))
-                if isinstance(cause, _CurlPutError):
-                    interrupted = (cause.exit_code in TRANSIENT_CURL_EXIT_CODES
-                                   and (cause.status_code == 0 or 200 <= cause.status_code < 300))
-                if not interrupted and exc.diagnostic().get("http_status") not in TRANSIENT_STORAGE_STATUSES:
+                if not exc.retryable:
                     raise
                 put_error = exc
+                logger.warning(
+                    "operation=pdf_put_interrupted attempt=%s elapsed_ms=%d storage_detail=%s",
+                    2 if last_attempt else 1, (monotonic() - started) * 1000, exc.diagnostic(),
+                )
 
             # A disconnected client can miss a successful PUT response.
             # Verify the object before deciding whether to resend it.
@@ -228,6 +245,7 @@ class MinioPDFStorage:
                 if put_error is not None:
                     raise put_error
                 raise PDFStorageError(verification_message, operation="verify_object")
+            sleep(STORAGE_RETRY_PAUSE_SECONDS)
 
     def exists(self, reference: str) -> bool:
         key = self.object_key(reference)
@@ -263,18 +281,43 @@ class MinioPDFStorage:
     def materialize(self, reference: str):
         with TemporaryDirectory(prefix="minio-pdf-") as directory:
             path = Path(directory) / "input.pdf"
-            with self._read(reference) as response, path.open("wb") as output:
-                shutil.copyfileobj(response, output, length=CHUNK_SIZE)
+            self._download(reference, path)
             yield path
 
     def verify(self, reference: str, size: int, sha256: str) -> bool:
-        digest = hashlib.sha256()
-        downloaded = 0
-        with self._read(reference) as response:
-            for chunk in response.stream(CHUNK_SIZE):
-                digest.update(chunk)
-                downloaded += len(chunk)
-        return (downloaded, digest.hexdigest()) == (size, sha256)
+        return self._download(reference) == (size, sha256)
+
+    def _download(self, reference: str, path: Path | None = None) -> tuple[int, str]:
+        """Retry an interrupted full read from byte zero before using the PDF."""
+        for last_attempt in (False, True):
+            started = monotonic()
+            digest = hashlib.sha256()
+            downloaded = 0
+            try:
+                with self._read(reference) as response, (path.open("wb") if path else nullcontext()) as output:
+                    for chunk in response.stream(CHUNK_SIZE):
+                        downloaded += len(chunk)
+                        digest.update(chunk)
+                        if output is not None:
+                            output.write(chunk)
+                    content_length = response.headers.get("Content-Length")
+                    content_encoding = response.headers.get("Content-Encoding", "identity").lower()
+                    if (
+                        content_encoding == "identity"
+                        and content_length
+                        and content_length.isdigit()
+                        and downloaded != int(content_length)
+                    ):
+                        raise ProtocolError("Incomplete PDF response")
+                return downloaded, digest.hexdigest()
+            except PDFStorageError as exc:
+                if last_attempt or not exc.retryable:
+                    raise
+                logger.warning(
+                    "operation=pdf_read_retry elapsed_ms=%d storage_detail=%s",
+                    (monotonic() - started) * 1000, exc.diagnostic(),
+                )
+                sleep(STORAGE_RETRY_PAUSE_SECONDS)
 
 
 @lru_cache(maxsize=1)

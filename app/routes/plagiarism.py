@@ -16,6 +16,7 @@ from app.models.schemas import (
 from app.services.pdf_service import PDFService
 from app.services.pdf_download import pdf_download
 from app.services.pdf_storage import pdf_available
+from app.services.check_ownership_service import student_check_filter, student_owns_check
 from app.services.check_queue_service import CheckQueueService
 from app.services.similarity_result_service import SimilarityResultService
 from app.services.watermark_service import WatermarkService
@@ -194,9 +195,7 @@ def get_check_history(
     )
 
     if current_user.role == "mahasiswa":
-        query = query.filter(
-            (PlagiarismCheck.user_id == current_user.id) | (Document.user_id == current_user.id)
-        )
+        query = query.filter(student_check_filter(current_user.id))
     elif current_user.role not in ("admin", "super_admin"):
         raise HTTPException(status_code=403, detail="Akses ditolak.")
 
@@ -259,18 +258,12 @@ def _can_access_document(document: Document, user: User, db: Session) -> bool:
     return False
 
 
-def _can_access_check(check: PlagiarismCheck, user: User, db: Session) -> bool:
+def _can_access_check(check: PlagiarismCheck, user: User) -> bool:
     """Helper untuk validasi apakah user berhak melihat hasil check ini."""
     if user.role in ("admin", "super_admin"):
         return True
 
-    document = check.document
-    if document:
-        return _can_access_document(document, user, db)
-
-    # _get_active_check joins the document table, but keep this fallback safe
-    # if an in-memory/stale ORM object is ever passed by a caller.
-    return user.role == "mahasiswa" and check.user_id == user.id
+    return user.role == "mahasiswa" and student_owns_check(check, user.id)
 
 
 def _get_active_check(check_id: int, db: Session) -> Optional[PlagiarismCheck]:
@@ -514,7 +507,7 @@ def get_check_processing_status(
     check = _get_active_check(check_id, db)
     if not check:
         raise HTTPException(status_code=404, detail="Data pengecekan tidak ditemukan.")
-    if not _can_access_check(check, current_user, db):
+    if not _can_access_check(check, current_user):
         raise HTTPException(status_code=403, detail="Anda tidak memiliki izin untuk melihat status ini.")
     queue_position = CheckQueueService().get_queue_position(db, check) if check.status == "pending" else None
     return _serialize_check_progress(check, queue_position=queue_position)
@@ -529,7 +522,7 @@ def get_check_matches(
     if not check:
         raise CodedHTTPError(404, "Data pengecekan tidak ditemukan.", "check_not_found")
 
-    if not _can_access_check(check, current_user, db):
+    if not _can_access_check(check, current_user):
         raise CodedHTTPError(403, "Anda tidak memiliki izin untuk melihat hasil ini.", "check_forbidden")
 
     return _serialize_check_final_result(
@@ -549,7 +542,7 @@ def get_check_top_matches(
     check = _get_active_check(check_id, db)
     if not check:
         raise HTTPException(status_code=404, detail="Data pengecekan tidak ditemukan.")
-    if not _can_access_check(check, current_user, db):
+    if not _can_access_check(check, current_user):
         raise HTTPException(
             status_code=403,
             detail="Anda tidak memiliki izin untuk melihat dokumen pembanding ini.",
@@ -591,7 +584,7 @@ def get_comparison_source_pdf(
     check = _get_active_check(check_id, db)
     if not check:
         raise HTTPException(404, "Data pengecekan tidak ditemukan.")
-    if not _can_access_check(check, current_user, db):
+    if not _can_access_check(check, current_user):
         raise HTTPException(403, "Anda tidak memiliki izin untuk melihat dokumen pembanding ini.")
     if check.status != "completed":
         raise HTTPException(409, "Dokumen pembanding tersedia setelah pengecekan selesai.")
@@ -625,7 +618,7 @@ def download_highlighted_pdf(
     if not check:
         raise HTTPException(status_code=404, detail="Data pengecekan tidak ditemukan.")
 
-    if not _can_access_check(check, current_user, db):
+    if not _can_access_check(check, current_user):
         raise HTTPException(status_code=403, detail="Anda tidak memiliki izin untuk melihat dokumen ini.")
 
     if check.status != "completed":

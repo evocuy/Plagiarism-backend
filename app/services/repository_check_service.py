@@ -799,6 +799,11 @@ class RepositoryCheckService:
                     }
                 )
                 status["total_failed"] += 1
+                if isinstance(err, pdf_storage.PDFStorageError) and err.retryable:
+                    # Repository auto-indexing is optional. Avoid retrying an
+                    # unavailable object store for every document in this check.
+                    status["reason"] = "repository_storage_temporarily_unavailable"
+                    break
 
         status["reason"] = status["reason"] or "best_effort_completed"
         return status

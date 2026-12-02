@@ -3,6 +3,7 @@ import asyncio
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from fastapi import HTTPException
+from urllib3.exceptions import ProtocolError
 
 from app.database.session import Base
 from app.models.schemas import Document, PlagiarismCheck, SimilarityMatch, SimilarityResult, User, utc_now
@@ -13,6 +14,7 @@ from app.routes.plagiarism import (
     get_check_top_matches,
 )
 from app.routes import documents as document_routes
+from app.services import pdf_storage
 from app.services.repository_check_service import (
     RepositoryCheckService,
     run_repository_check_in_background,
@@ -112,6 +114,33 @@ def _create_pending_check(db):
     db.commit()
     db.refresh(check)
     return document, check
+
+
+def test_repository_auto_index_stops_after_exhausted_storage_retry():
+    with _make_session() as db:
+        target = Document(id=1, title="target.pdf")
+        sources = [Document(id=2, title="first.pdf"), Document(id=3, title="second.pdf")]
+        indexed = []
+
+        class StorageFailureEmbeddingService:
+            embedding_service = FakeEmbeddingEngine()
+            embedding_service.is_configured = lambda: True
+
+            def ensure_document_embeddings(self, document, _db):
+                indexed.append(document.id)
+                if document == target:
+                    return {"status": "skipped", "total_indexed_chunks": 1}
+                with pdf_storage._storage_errors("read_object_body"):
+                    raise ProtocolError("synthetic connection reset", ConnectionResetError())
+
+        service = _make_service(FakeTextService())
+        service.document_embedding_service = StorageFailureEmbeddingService()
+        result = service._auto_index_embeddings_for_check(
+            target_doc=target, repo_docs=sources, db=db, enabled=True, repository_limit=2,
+        )
+        assert indexed == [target.id, sources[0].id]
+        assert result["total_failed"] == 1
+        assert result["reason"] == "repository_storage_temporarily_unavailable"
 
 
 def test_repository_check_reuses_provisional_check_and_completes_progress():

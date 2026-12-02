@@ -112,6 +112,31 @@ def test_one_active_check_blocks_second_submission_before_upload():
     engine.dispose()
 
 
+def test_active_check_quota_uses_the_same_student_ownership_as_history():
+    factory, engine = _make_session_factory()
+    with factory() as db:
+        owner = User(identifier="owner", password="hash", role="mahasiswa")
+        other = User(identifier="other", password="hash", role="mahasiswa")
+        db.add_all([owner, other])
+        db.flush()
+        document = _add_document(db, owner)
+        _add_check(db, document, other, status="pending")
+        db.commit()
+
+        service = CheckQueueService(settings=CheckQueueSettings(max_active_per_student=1))
+        service.assert_can_enqueue(db, owner.id)
+        service.assert_can_enqueue(db, other.id)
+
+        legacy = _add_check(db, document, owner, status="pending")
+        legacy.user_id = None
+        db.commit()
+        with pytest.raises(HTTPException) as error:
+            service.assert_can_enqueue(db, owner.id)
+        assert error.value.status_code == 409
+        service.assert_can_enqueue(db, other.id)
+    engine.dispose()
+
+
 def test_enqueue_rechecks_active_limit_at_the_authoritative_admission_point():
     factory, engine = _make_session_factory()
     db = factory()

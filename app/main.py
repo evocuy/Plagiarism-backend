@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.routes import auth, dashboard, documents, plagiarism, support
 from app.database.session import Base, SessionLocal, engine
 from app.database.migrations import ensure_runtime_columns
+from app.services.account_cache_control_service import AccountCacheControlMiddleware
 from app.services.request_limit_service import RequestLimitMiddleware
 from app.services.csrf_service import CsrfMiddleware, trusted_csrf_origins
 from app.services.error_service import CodedHTTPError, ErrorHandlingMiddleware, coded_http_error, sanitized_validation_error
@@ -44,6 +45,7 @@ app.add_middleware(
     impersonation_cookie=auth.IMPERSONATION_COOKIE_NAME,
     trusted_origins=trusted_csrf_origins(allow_origins),
 )
+app.add_middleware(AccountCacheControlMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

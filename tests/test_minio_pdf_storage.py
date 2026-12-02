@@ -409,7 +409,7 @@ def test_storage_error_keeps_safe_diagnostics_for_operators(tmp_path, storage, m
 
 
 @pytest.mark.parametrize(("first_http_status", "first_exit_code", "expected_puts"), [
-    ("000", 28, 2), ("403", 0, 1),
+    ("000", 28, 2), ("000", 56, 2), ("403", 0, 1),
 ])
 def test_curl_upload_keeps_signed_url_private_and_retries_transport_error(
     tmp_path, storage, monkeypatch, first_http_status, first_exit_code, expected_puts,
@@ -446,6 +446,60 @@ def test_curl_upload_keeps_signed_url_private_and_retries_transport_error(
         storage.upload_verified(reference, path, size=size, sha256=digest)
         assert storage.verify(reference, size, digest)
     assert attempts == [key] * expected_puts
+
+
+def test_lost_put_response_with_truncated_verification_retries_only_the_read(tmp_path, storage, monkeypatch):
+    path = make_pdf(tmp_path / "source.pdf")
+    reference = storage.reference("highlights/synthetic.pdf")
+    bucket_key = (storage.bucket, storage.object_key(reference))
+    payload = path.read_bytes()
+    requests = []
+    partial = ObjectBody(payload[:16], 200, {"Content-Length": str(len(payload))})
+    get_object = storage.client.get_object
+
+    def curl(*_args, **_kwargs):
+        requests.append("put")
+        storage.client.files[bucket_key] = payload
+        return SimpleNamespace(returncode=56, stdout="000")
+
+    def download(*args, **kwargs):
+        requests.append("get")
+        return partial if requests.count("get") == 1 else get_object(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "curl_executable", "synthetic-curl")
+    monkeypatch.setattr(storage.client, "presigned_put_object", lambda *_a, **_k: "https://minio.invalid/", raising=False)
+    monkeypatch.setattr(pdf_storage.subprocess, "run", curl)
+    monkeypatch.setattr(storage.client, "get_object", download)
+    size, digest = pdf_storage.file_identity(path)
+    storage.upload_verified(reference, path, size=size, sha256=digest)
+    assert requests == ["put", "get", "get"]
+    assert partial.closed and partial.released
+
+
+def test_materialize_restarts_from_zero_after_connection_reset(tmp_path, storage, monkeypatch):
+    path = make_pdf(tmp_path / "source.pdf")
+    reference = storage.reference("repository/proposal/synthetic.pdf")
+    storage.upload(reference, path)
+    partial = ObjectBody(b"", 200, {"Content-Length": str(path.stat().st_size)})
+    get_object = storage.client.get_object
+
+    def interrupted_body(_amount):
+        yield b"incomplete data"
+        raise ProtocolError("synthetic reset", ConnectionResetError())
+
+    monkeypatch.setattr(partial, "stream", interrupted_body)
+    responses = []
+
+    def download(*args, **kwargs):
+        response = get_object(*args, **kwargs) if responses else partial
+        responses.append(response)
+        return response
+
+    monkeypatch.setattr(storage.client, "get_object", download)
+    with storage.materialize(reference) as local:
+        assert local.read_bytes() == path.read_bytes()
+    assert len(responses) == 2
+    assert all(response.closed and response.released for response in responses)
 
 
 def test_curl_upload_keeps_sdk_for_files_requiring_multipart(tmp_path, storage, monkeypatch):

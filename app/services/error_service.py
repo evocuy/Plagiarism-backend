@@ -11,6 +11,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.services.pdf_storage import PDFStorageError
+
 
 logger = logging.getLogger(__name__)
 TEXT_ERROR = "Teks dokumen tidak dapat diproses."
@@ -59,7 +61,13 @@ class PublicError:
 def report_error(exc: Exception, message: str, *, operation: str) -> PublicError:
     error = PublicError(message, uuid4().hex)
     # Do not log str(exc), SQL parameters, vendor bodies, URLs or credentials.
-    logger.error("operation=%s error_id=%s exception_type=%s", operation, error.error_id, type(exc).__name__)
+    if isinstance(exc, PDFStorageError):
+        logger.error(
+            "operation=%s error_id=%s exception_type=%s storage_detail=%s",
+            operation, error.error_id, type(exc).__name__, exc.diagnostic(),
+        )
+    else:
+        logger.error("operation=%s error_id=%s exception_type=%s", operation, error.error_id, type(exc).__name__)
     return error
 
 
