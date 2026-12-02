@@ -45,14 +45,16 @@ def test_streamed_body_cannot_bypass_limit_without_content_length():
 
 
 def test_oversized_pdf_upload_uses_pdf_specific_message():
-    for headers in (None, [(b"content-length", b"9")]):
-        responses, calls, _ = run_request(
-            [{"type": "http.request", "body": b"123456789"}],
-            path="/api/documents/upload-and-check", headers=headers,
-        )
-        assert responses[0]["status"] == 413
-        assert b"Ukuran unggahan PDF" in responses[1]["body"]
-        assert not calls
+    for path in ("/api/documents/upload", "/api/documents/upload-and-check"):
+        for headers in (None, [(b"content-length", b"9")]):
+            responses, calls, _ = run_request(
+                [{"type": "http.request", "body": b"123456789"}],
+                path=path, headers=headers,
+            )
+            assert responses[0]["status"] == 413
+            assert b"Ukuran unggahan PDF melebihi batas total 8 byte." in responses[1]["body"]
+            assert b"Batas ukuran file PDF 10 MiB." in responses[1]["body"]
+            assert not calls
 
 
 def test_bounded_chunked_upload_reaches_app_unchanged():

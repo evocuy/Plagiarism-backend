@@ -11,6 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 PDF_UPLOAD_PATHS = frozenset({"/api/documents/upload", "/api/documents/upload-and-check"})
+MIB = 1024 * 1024
 
 
 def _positive_setting(name: str, default: int) -> int:
@@ -28,17 +29,19 @@ class RequestLimitSettings:
     max_body_bytes: int
     max_concurrent: int = 4
     timeout_seconds: int = 60
+    max_pdf_bytes: int = 10 * MIB
 
     @classmethod
     def from_environment(cls) -> "RequestLimitSettings":
         # Permit multipart metadata in addition to the actual PDF byte limit.
-        upload_bytes = _positive_setting("MAX_UPLOAD_SIZE_MB", 10) * 1024 * 1024
+        upload_bytes = _positive_setting("MAX_UPLOAD_SIZE_MB", 10) * MIB
         return cls(
             max_body_bytes=_positive_setting(
-                "MAX_REQUEST_BODY_BYTES", upload_bytes + 1024 * 1024
+                "MAX_REQUEST_BODY_BYTES", upload_bytes + MIB
             ),
             max_concurrent=_positive_setting("MAX_CONCURRENT_BODY_REQUESTS", 4),
             timeout_seconds=_positive_setting("REQUEST_BODY_TIMEOUT_SECONDS", 60),
+            max_pdf_bytes=upload_bytes,
         )
 
 
@@ -74,11 +77,14 @@ class RequestLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        body_limit_message = (
-            "Ukuran unggahan PDF melebihi batas yang diizinkan."
-            if scope.get("path", "").rstrip("/") in PDF_UPLOAD_PATHS
-            else "Ukuran request melebihi batas yang diizinkan."
-        )
+        body_limit_message = "Ukuran request melebihi batas yang diizinkan."
+        if scope.get("path", "").rstrip("/") in PDF_UPLOAD_PATHS:
+            body_mib, body_remainder = divmod(self.settings.max_body_bytes, MIB)
+            body_limit = f"{body_mib} MiB" if not body_remainder else f"{self.settings.max_body_bytes} byte"
+            body_limit_message = (
+                f"Ukuran unggahan PDF melebihi batas total {body_limit}. "
+                f"Batas ukuran file PDF {self.settings.max_pdf_bytes // MIB} MiB."
+            )
         length_headers = [
             value for name, value in scope.get("headers", [])
             if name.lower() == b"content-length"
