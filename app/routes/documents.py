@@ -31,7 +31,9 @@ from app.services.document_structure_service import DocumentStructureService
 from app.services.document_text_service import DocumentTextService
 from app.services.check_queue_service import CheckQueueService
 from app.services.repository_import_service import IMPORT_LOCK, stored_pdf_checksum
-from app.services.repository_policy_service import active_alumni_filters, comparison_source_filters, is_comparison_source
+from app.services.repository_policy_service import (
+    active_alumni_filters, comparison_source_filters, is_comparison_source, repository_original_sha256,
+)
 from app.services.error_service import (
     CHUNK_ERROR, DELETE_ERROR, EMBEDDING_ERROR, REINDEX_ERROR, TEXT_ERROR, CodedHTTPError,
     public_error_message, report_error,
@@ -190,11 +192,13 @@ async def _store_uploaded_document(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Tipe dokumen harus berupa Skripsi atau Proposal.") from None
 
+    # Only ownerless alumni imports can become comparison sources.
+    is_alumni_import = source_origin == "alumni" and user_id is None
     use_minio = pdf_storage.minio_enabled()
     upload_id = uuid4().hex
-    staging = TemporaryDirectory(prefix="pdf-upload-") if use_minio else None
+    staging = TemporaryDirectory(prefix="pdf-upload-") if use_minio or is_alumni_import else None
     file_path = Path(staging.name) / "input.pdf" if staging else UPLOAD_DIR / f"{upload_id}_{original_filename}"
-    stored_reference = None if use_minio else str(file_path)
+    stored_reference = None if staging else str(file_path)
     db_doc = None
     total_bytes = 0
     content_digest = hashlib.sha256()
@@ -214,10 +218,9 @@ async def _store_uploaded_document(
         if total_bytes == 0:
             raise HTTPException(status_code=400, detail="File PDF tidak boleh kosong.")
 
-        structure_validation = await document_structure_service.validate_pdf_structure_for_upload(
-            file_path,
-            clean_type,
-        )
+        repository_output = Path(staging.name) / "repository.pdf" if is_alumni_import else None
+        options = {"repository_output": repository_output} if repository_output is not None else {}
+        structure_validation = await document_structure_service.validate_pdf_structure_for_upload(file_path, clean_type, **options)
         if not structure_validation["is_valid"]:
             error_code = structure_validation["error_code"]
             status_code = 422
@@ -241,12 +244,19 @@ async def _store_uploaded_document(
 
         # A student-owned upload can never become a comparison source, even
         # if a caller supplies an old published status.
-        is_alumni_import = source_origin == "alumni" and user_id is None
         if not is_alumni_import:
             repository_status = REPOSITORY_STATUS_DRAFT
-        sha256 = content_digest.hexdigest()
-        if is_alumni_import:
-            await _reject_duplicate_repository_upload(db, clean_type, sha256)
+        original_sha256 = content_digest.hexdigest()
+        sha256 = original_sha256
+        if repository_output is not None:
+            file_path = repository_output
+            total_bytes, sha256 = await run_in_threadpool(pdf_storage.file_identity, file_path)
+            if total_bytes > MAX_UPLOAD_BYTES:
+                raise CodedHTTPError(
+                    413, f"Ukuran file PDF melebihi batas {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB.",
+                    "pdf_too_large",
+                )
+            await _reject_duplicate_repository_upload(db, clean_type, sha256, original_sha256=original_sha256)
         if use_minio:
             storage = pdf_storage.get_minio_storage()
             prefix = f"repository/{clean_type}" if is_alumni_import else "student-uploads"
@@ -266,6 +276,10 @@ async def _store_uploaded_document(
                     await run_in_threadpool(pdf_storage.store_local_pdf, file_path, local_path)
                 finally:
                     await run_in_threadpool(_delete_managed_upload_file, minio_reference)
+        elif repository_output is not None:
+            local_path = UPLOAD_DIR / f"{upload_id}_{original_filename}"
+            stored_reference = str(local_path)
+            await run_in_threadpool(pdf_storage.store_local_pdf, file_path, local_path)
         db_doc = Document(
             user_id=user_id,
             title=original_filename,
@@ -280,6 +294,10 @@ async def _store_uploaded_document(
                 else None
             ),
         )
+        if repository_output is not None:
+            db_doc.extraction_metadata = {"repository_import": {
+                "original_sha256": original_sha256, "trim": structure_validation["repository_trim"],
+            }}
         db.add(db_doc)
         db.commit()
         db.refresh(db_doc)
@@ -302,7 +320,9 @@ async def _store_uploaded_document(
             staging.cleanup()
 
 
-async def _reject_duplicate_repository_upload(db: Session, document_type: str, sha256: str) -> None:
+async def _reject_duplicate_repository_upload(
+    db: Session, document_type: str, sha256: str, *, original_sha256: str | None = None,
+) -> None:
     # The same key protects batch imports. This lock lives through the PDF write
     # and row commit so concurrent uploads cannot both admit the same content.
     if db.get_bind().dialect.name == "postgresql" and not db.scalar(
@@ -313,12 +333,15 @@ async def _reject_duplicate_repository_upload(db: Session, document_type: str, s
     active = db.query(Document.id, Document.file_path).filter(
         *active_alumni_filters(), Document.document_type == document_type,
     )
-    duplicate = active.filter(Document.content_sha256 == sha256).first()
+    checksums = {sha256, original_sha256 or sha256}
+    duplicate = active.filter(or_(
+        Document.content_sha256.in_(checksums), repository_original_sha256().in_(checksums),
+    )).first()
     if duplicate is None:
         legacy = active.filter(or_(Document.content_sha256.is_(None), Document.content_sha256 == "")).all()
         for candidate in legacy:
             digest = await run_in_threadpool(stored_pdf_checksum, candidate.file_path, UPLOAD_DIR, MAX_UPLOAD_BYTES)
-            if digest == sha256:
+            if digest in checksums:
                 duplicate = candidate
                 break
 

@@ -3,6 +3,11 @@
 from app.models.schemas import Document, REPOSITORY_STATUS_PUBLISHED
 
 
+def repository_original_sha256():
+    """The source checksum before the repository PDF was trimmed."""
+    return Document.extraction_metadata["repository_import"]["original_sha256"].as_string()
+
+
 def active_alumni_filters() -> tuple:
     return (
         Document.deleted_at.is_(None),

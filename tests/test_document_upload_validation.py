@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from app.routes import documents as document_routes
 from app.database.session import Base
 from app.models.schemas import User
+from test_repository_import import InlineStructure, make_pdf
 
 
 def test_filename_allows_normal_document_naming():
@@ -84,28 +85,21 @@ def test_empty_pdf_is_rejected_before_a_document_or_check_can_be_created(monkeyp
 
 
 def test_only_ownerless_alumni_import_can_be_published(tmp_path, monkeypatch):
+    payload = make_pdf(tmp_path / "input" / "document.pdf").read_bytes()
+
     class Upload:
         filename = "document.pdf"
         content_type = "application/pdf"
 
         def __init__(self):
-            self.content = b"temporary-pdf"
+            self.content = payload
 
         async def read(self, _size):
             content, self.content = self.content, b""
             return content
 
-    class Structure:
-        @staticmethod
-        def normalize_document_type(value):
-            return value
-
-        @staticmethod
-        async def validate_pdf_structure_for_upload(*_args):
-            return {"is_valid": True}
-
     monkeypatch.setattr(document_routes, "UPLOAD_DIR", tmp_path)
-    monkeypatch.setattr(document_routes, "document_structure_service", Structure())
+    monkeypatch.setattr(document_routes, "document_structure_service", InlineStructure())
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with sessionmaker(bind=engine)() as db:

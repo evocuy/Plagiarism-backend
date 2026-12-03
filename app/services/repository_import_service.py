@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import shutil
 from collections import Counter
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Callable
@@ -19,7 +19,10 @@ from app.services.document_structure_service import DocumentStructureService
 from app.services.document_text_service import DocumentTextService
 from app.services.error_service import EMBEDDING_ERROR, REINDEX_ERROR, report_error
 from app.services.pdf_service import PDF_EXTRACTION_VERSION
-from app.services.repository_import_files import ImportFile, ImportInputError, copy_pdf_atomically, pdf_identity, validate_pdf
+from app.services.repository_import_files import (
+    ImportFile, ImportInputError, copy_pdf_atomically, pdf_identity, prepare_import_pdf, validate_pdf,
+)
+from app.services.repository_policy_service import repository_original_sha256
 
 
 IMPORT_LOCK = 71430751203844622
@@ -94,14 +97,23 @@ class RepositoryImportService:
             return pdf_storage.get_minio_storage().exists(stored)
         return self._managed_path(stored) is not None
 
+    def _remember_checksum(self, digest: str | None, kind: str, identifier: int, deleted: bool) -> None:
+        if digest:
+            key = (digest, kind)
+            previous = self.lookup.get(key)
+            # Keep historical duplicates, preferring an active row for reuse.
+            if previous is None or (previous[1] and not deleted):
+                self.lookup[key] = (identifier, deleted)
+
     def _load_existing(self) -> None:
         # Lightweight columns only: never load the whole repository's NLP text.
         rows = self.db.query(Document.id, Document.file_path, Document.content_sha256,
-                             Document.document_type, Document.deleted_at).filter(
+                             Document.document_type, Document.deleted_at, repository_original_sha256()).filter(
             Document.source_origin == "alumni", Document.user_id.is_(None),
         ).order_by(Document.id).all()
         backfilled, unavailable = 0, 0
-        for identifier, stored, digest, kind, deleted_at in rows:
+        for identifier, stored, digest, kind, deleted_at, original_digest in rows:
+            self._remember_checksum(original_digest, kind, identifier, deleted_at is not None)
             if not digest:
                 digest = stored_pdf_checksum(stored, self.upload_dir, self.max_bytes)
                 if not digest:
@@ -112,11 +124,7 @@ class RepositoryImportService:
                 )
                 self.db.commit()
                 backfilled += 1
-            key = (digest, kind)
-            previous = self.lookup.get(key)
-            # Keep historical duplicates, preferring an active row for reuse.
-            if previous is None or (previous[1] and deleted_at is None):
-                self.lookup[key] = (identifier, deleted_at is not None)
+            self._remember_checksum(digest, kind, identifier, deleted_at is not None)
         self.emit({"event": "existing_repository", "checksums_backfilled": backfilled,
                    "historical_files_unavailable": unavailable})
 
@@ -144,21 +152,33 @@ class RepositoryImportService:
             raise ImportInputError("unsafe_storage_path", "Path dokumen lama perlu diperiksa pengelola.")
         return str(target), copy_pdf_atomically(candidate.path, target, digest, self.max_bytes)
 
+    def _prepare_file(self, candidate: ImportFile, staging: ExitStack):
+        directory = Path(staging.enter_context(TemporaryDirectory(prefix="repository-trim-")))
+        return prepare_import_pdf(candidate, self.structure, directory, self.max_bytes)
+
     def _process(self, candidate: ImportFile, *, with_embeddings: bool, position: int, total: int) -> dict:
         row = {"event": "file", "position": position, "total": total, "file": candidate.relative_path,
                "document_type": candidate.document_type, "document_id": None,
                "action": "none", "status": "failed", "embedding_status": "not_requested", "bytes_stored": 0}
         document = None
+        staging = ExitStack()
         try:
             if candidate.document_type not in {"proposal", "skripsi"}:
                 raise ImportInputError("unknown_document_type", "Gunakan folder proposal/skripsi atau isi --document-type.")
-            digest, size = pdf_identity(candidate.path, self.max_bytes)
-            row["sha256"], row["size_bytes"] = digest, size
-            key = (digest, candidate.document_type)
+            original_digest, original_size = pdf_identity(candidate.path, self.max_bytes)
+            row["sha256"], row["size_bytes"] = original_digest, original_size
+            key = (original_digest, candidate.document_type)
             if key in self.seen:
                 return {**row, "status": "skipped", "action": "duplicate_in_input"}
             self.seen.add(key)
             existing = self.lookup.get(key)
+            prepared = None
+            if existing is None:
+                self.emit({**row, "event": "progress", "status": "processing", "stage": "trimming"})
+                prepared = self._prepare_file(candidate, staging)
+                _, stored_digest, stored_size, trim_info = prepared
+                row.update(stored_sha256=stored_digest, stored_size_bytes=stored_size, repository_trim=trim_info)
+                existing = self.lookup.get((stored_digest, candidate.document_type))
             if existing and existing[1]:
                 return {**row, "status": "skipped", "action": "soft_deleted", "document_id": existing[0]}
             if existing:
@@ -170,22 +190,38 @@ class RepositoryImportService:
             self.emit({**row, "event": "progress", "status": "processing", "stage": "validating"})
             # Skip redundant parsing only for our own completed, current cache.
             metadata = (document.extraction_metadata or {}) if document is not None else {}
-            if not (metadata.get("repository_import", {}).get("stage") == "ready"
-                    and metadata.get("text_extraction_version") == PDF_EXTRACTION_VERSION
-                    and metadata.get("chunk_extraction_version") == PDF_EXTRACTION_VERSION):
+            if prepared is None and not (
+                (metadata.get("repository_import") or {}).get("stage") == "ready"
+                and metadata.get("text_extraction_version") == PDF_EXTRACTION_VERSION
+                and metadata.get("chunk_extraction_version") == PDF_EXTRACTION_VERSION
+            ):
                 validate_pdf(candidate, self.structure)
             if document is None:
-                reference, row["bytes_stored"] = self._store_pdf(candidate, digest, size)
+                stored_pdf, stored_digest, stored_size, trim_info = prepared
+                reference, row["bytes_stored"] = self._store_pdf(stored_pdf, stored_digest, stored_size)
                 document = Document(title=candidate.path.name, document_type=candidate.document_type,
-                                    file_path=reference, content_sha256=digest, source_origin="alumni",
-                                    user_id=None, repository_status="draft")
+                                    file_path=reference, content_sha256=stored_digest, source_origin="alumni",
+                                    user_id=None, repository_status="draft",
+                                    extraction_metadata={"repository_import": {
+                                        "original_sha256": original_digest, "trim": trim_info,
+                                    }})
                 self.db.add(document)
                 self.db.commit()
                 row.update(document_id=document.id, action="imported")
-                self.lookup[key] = (document.id, False)
+                self._remember_checksum(original_digest, candidate.document_type, document.id, False)
+                self._remember_checksum(stored_digest, candidate.document_type, document.id, False)
                 self._checkpoint(document, "stored", input_file=candidate.relative_path)
             elif not self._stored_pdf_exists(document.file_path):
-                document.file_path, row["bytes_stored"] = self._store_pdf(candidate, digest, size, document.file_path)
+                # Recreate only the exact bytes registered for an earlier row.
+                if document.content_sha256 == original_digest:
+                    stored_pdf, stored_digest, stored_size = candidate, original_digest, original_size
+                else:
+                    stored_pdf, stored_digest, stored_size, _ = prepared or self._prepare_file(candidate, staging)
+                    if document.content_sha256 != stored_digest:
+                        raise ImportInputError("stored_file_changed", "Checksum PDF hasil potong berbeda dari salinan terdahulu.")
+                document.file_path, row["bytes_stored"] = self._store_pdf(
+                    stored_pdf, stored_digest, stored_size, document.file_path,
+                )
             self.emit({**row, "event": "progress", "status": "processing", "stage": "extracting_and_chunking"})
             self.texts.get_or_extract_text(document, self.db)
             chunks = self.chunks.get_or_build_sentence_chunks(document, self.db)
@@ -225,6 +261,8 @@ class RepositoryImportService:
                     self.db.rollback()
                     report_error(persist_error, REINDEX_ERROR, operation="persist_import_failure")
             return row
+        finally:
+            staging.close()
 
     def run(self, files: list[ImportFile], *, with_embeddings: bool = False, on_event: Callable[[dict], None] | None = None) -> dict:
         self.emit = on_event or (lambda event: None)

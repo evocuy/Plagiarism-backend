@@ -69,12 +69,25 @@ def pdf_identity(path: Path, max_bytes: int) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
-def validate_pdf(candidate: ImportFile, structure: DocumentStructureService) -> None:
+def validate_pdf(
+    candidate: ImportFile, structure: DocumentStructureService, *, repository_output: Path | None = None,
+) -> dict:
     if candidate.document_type not in {"proposal", "skripsi"}:
         raise ImportInputError("unknown_document_type", "Letakkan PDF di folder proposal/skripsi atau isi --document-type.")
-    result = asyncio.run(structure.validate_pdf_structure_for_upload(candidate.path, candidate.document_type))
+    options = {"repository_output": repository_output} if repository_output is not None else {}
+    result = asyncio.run(structure.validate_pdf_structure_for_upload(candidate.path, candidate.document_type, **options))
     if not result.get("is_valid"):
         raise ImportInputError(result.get("error_code", "invalid_pdf"), result.get("message", "PDF tidak valid."))
+    return result
+
+
+def prepare_import_pdf(
+    candidate: ImportFile, structure: DocumentStructureService, directory: Path, max_bytes: int,
+) -> tuple[ImportFile, str, int, dict]:
+    prepared = ImportFile(directory / "repository.pdf", candidate.relative_path, candidate.document_type)
+    validation = validate_pdf(candidate, structure, repository_output=prepared.path)
+    digest, size = pdf_identity(prepared.path, max_bytes)
+    return prepared, digest, size, validation["repository_trim"]
 
 
 def copy_pdf_atomically(source: Path, target: Path, expected_digest: str, max_bytes: int) -> int:

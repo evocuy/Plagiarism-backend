@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 # MuPDF can recover a PDF and extract its text while reporting drawing/font
 # errors. Its default message destination is stdout, which is reserved for our
@@ -15,5 +16,9 @@ from app.services.document_structure_service import DocumentStructureService
 
 
 if __name__ == "__main__":
-    result = DocumentStructureService().validate_pdf_structure(sys.argv[1], sys.argv[2])
+    service = DocumentStructureService()
+    if len(sys.argv) == 4:
+        result = service.prepare_repository_pdf(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
+    else:
+        result = service.validate_pdf_structure(sys.argv[1], sys.argv[2])
     print(json.dumps(result, ensure_ascii=True))

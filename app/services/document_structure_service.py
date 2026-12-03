@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.services.pdf_limits import PDFLimitExceeded, positive_int_setting
 from app.services.pdf_service import PDFService
+from app.services.repository_pdf_service import trim_repository_pdf
 
 
 class DocumentStructureService:
@@ -37,7 +38,7 @@ class DocumentStructureService:
         )
 
     async def validate_pdf_structure_for_upload(
-        self, file_path: str | Path, document_type: str,
+        self, file_path: str | Path, document_type: str, *, repository_output: Path | None = None,
     ) -> Dict[str, Any]:
         """Keep untrusted native PDF parsing outside the API event loop.
 
@@ -47,9 +48,12 @@ class DocumentStructureService:
         canonical_type = self.normalize_document_type(document_type)
         return await run_in_threadpool(
             self._validate_in_subprocess, str(Path(file_path).resolve()), canonical_type,
+            str(repository_output.resolve()) if repository_output is not None else None,
         )
 
-    def _validate_in_subprocess(self, file_path: str, document_type: str) -> Dict[str, Any]:
+    def _validate_in_subprocess(
+        self, file_path: str, document_type: str, repository_output: str | None = None,
+    ) -> Dict[str, Any]:
         if not self._validation_slots.acquire(blocking=False):
             return {
                 "is_valid": False,
@@ -57,8 +61,11 @@ class DocumentStructureService:
                 "message": "Pemrosesan PDF sedang penuh. Silakan coba beberapa saat lagi.",
             }
         try:
+            command = [sys.executable, "-m", "app.workers.pdf_validation_worker", file_path, document_type]
+            if repository_output is not None:
+                command.append(repository_output)
             result = subprocess.run(
-                [sys.executable, "-m", "app.workers.pdf_validation_worker", file_path, document_type],
+                command,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -102,6 +109,39 @@ class DocumentStructureService:
             }
         finally:
             self._validation_slots.release()
+
+    def prepare_repository_pdf(self, source: Path, document_type: str, output: Path) -> Dict[str, Any]:
+        original = self.validate_pdf_structure(source, document_type)
+        if not original["is_valid"]:
+            return original
+
+        expected = original["expected_chapters"]
+        try:
+            trim_info = trim_repository_pdf(
+                self.pdf_service, source, output, original["document_type"], expected[-1],
+            )
+        except OSError:
+            return {
+                "is_valid": False,
+                "error_code": "PDF_VALIDATION_UNAVAILABLE",
+                "message": "PDF repositori sementara tidak dapat disiapkan.",
+            }
+        except Exception:
+            return {
+                "is_valid": False,
+                "error_code": "PDF_TRIM_FAILED",
+                "message": "Batas isi BAB tidak dapat dipotong dengan aman.",
+            }
+
+        trimmed = self.validate_pdf_structure(output, document_type)
+        if trimmed["is_valid"] and trimmed["detected_chapters"] != expected:
+            return {
+                **trimmed,
+                "is_valid": False,
+                "error_code": "PDF_TRIM_FAILED",
+                "message": "PDF hasil potong masih memuat BAB di luar jenis dokumen.",
+            }
+        return {**trimmed, "repository_trim": trim_info}
 
     def normalize_document_type(self, document_type: str) -> str:
         normalized = (document_type or "").strip().lower()

@@ -22,3 +22,4 @@ uploads
 *.sqlite3
 *.log
 logs
+embedding_model/artifacts

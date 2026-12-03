@@ -7,6 +7,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import pymupdf
@@ -15,7 +16,7 @@ from dotenv import load_dotenv
 from app.services.document_structure_service import DocumentStructureService
 from app.services.pdf_limits import positive_int_setting
 from app.services.pdf_service import UPLOAD_DIR
-from app.services.repository_import_files import ImportInputError, discover_pdfs, ensure_separate_directories, pdf_identity, validate_pdf
+from app.services.repository_import_files import ImportInputError, discover_pdfs, ensure_separate_directories, pdf_identity, prepare_import_pdf
 
 
 def parser() -> argparse.ArgumentParser:
@@ -23,7 +24,7 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--root", type=Path, required=True, help="Folder berisi proposal/ dan skripsi/, atau folder satu jenis dokumen.")
     command.add_argument("--document-type", choices=("proposal", "skripsi"), help="Jenis untuk seluruh PDF bila folder tidak dibagi per jenis.")
     command.add_argument("--admin", default="cihuy", help="Identifier admin aktif yang menjalankan impor.")
-    command.add_argument("--dry-run", action="store_true", help="Baca/validasi input tanpa database, salinan file, embedding, atau report di disk.")
+    command.add_argument("--dry-run", action="store_true", help="Uji validasi dan pemotongan tanpa menyimpan ke repositori, membuat embedding, atau menulis report.")
     command.add_argument("--with-embeddings", action="store_true", help="Indeks embedding sekaligus; mengulang command mencoba lagi chunks yang gagal.")
     command.add_argument("--embedding-batch-size", type=int, default=32, help="Jumlah chunks per request embedding, 1–128 (default 32).")
     command.add_argument("--limit", type=int, help="Proses N file pertama dalam urutan nama, misalnya 10 untuk uji awal.")
@@ -53,11 +54,20 @@ def preview(files, max_bytes: int) -> int:
                 duplicate += 1
                 row["status"] = "duplicate_in_input"
             else:
-                validate_pdf(candidate, structure)
-                seen.add(key)
-                valid += 1
-                total_bytes += size
-                row["status"] = "valid"
+                with TemporaryDirectory(prefix="repository-preview-") as directory:
+                    _, stored_digest, stored_size, trim_info = prepare_import_pdf(
+                        candidate, structure, Path(directory), max_bytes,
+                    )
+                row.update(stored_sha256=stored_digest, stored_size_bytes=stored_size, repository_trim=trim_info)
+                stored_key = (stored_digest, candidate.document_type)
+                if stored_key in seen:
+                    duplicate += 1
+                    row["status"] = "duplicate_in_input"
+                else:
+                    valid += 1
+                    total_bytes += size
+                    row["status"] = "valid"
+                seen.update((key, stored_key))
         except Exception as exc:
             failed += 1
             row.update(status="failed", error_code=exc.code if isinstance(exc, ImportInputError) else "file_unreadable",

@@ -39,8 +39,10 @@ def make_pdf(path, kind="proposal", marker="akademik", *, recoverable_error=Fals
 
 
 class InlineStructure(DocumentStructureService):
-    async def validate_pdf_structure_for_upload(self, path, kind):
+    async def validate_pdf_structure_for_upload(self, path, kind, *, repository_output=None):
         # Real parsing/validation of our generated PDFs; subprocess exercised separately.
+        if repository_output is not None:
+            return self.prepare_repository_pdf(Path(path), kind, repository_output)
         return self.validate_pdf_structure(path, kind)
 
 
