@@ -5,6 +5,10 @@ from app.services.preprocessing_service import PreprocessingService
 from app.services.tfidf_service import TfidfService
 
 
+EXACT_WORD_PATTERN = re.compile(r"[^\W_]+")
+MIN_HIGHLIGHT_EDGE_COVERAGE = 0.70
+
+
 class SimilarityService:
     def __init__(
         self,
@@ -56,6 +60,29 @@ class SimilarityService:
         """
         return re.sub(r"[\W_]+", " ", text or "", flags=re.UNICODE).strip().lower()
 
+    @staticmethod
+    def _extend_matching_edges(
+        target: str, reference: str,
+        target_range: Tuple[int, int], reference_range: Tuple[int, int],
+    ) -> Tuple[Tuple[int, int], Tuple[int, int]]:
+        """Include adjacent literal words omitted by the matching tokenizer."""
+        target_start, target_end = target_range
+        reference_start, reference_end = reference_range
+        target_left = list(EXACT_WORD_PATTERN.finditer(target, 0, target_start))
+        reference_left = list(EXACT_WORD_PATTERN.finditer(reference, 0, reference_start))
+        for target_word, reference_word in zip(reversed(target_left), reversed(reference_left)):
+            if target_word.group().lower() != reference_word.group().lower():
+                break
+            target_start, reference_start = target_word.start(), reference_word.start()
+
+        target_right = EXACT_WORD_PATTERN.finditer(target, target_end)
+        reference_right = EXACT_WORD_PATTERN.finditer(reference, reference_end)
+        for target_word, reference_word in zip(target_right, reference_right):
+            if target_word.group().lower() != reference_word.group().lower():
+                break
+            target_end, reference_end = target_word.end(), reference_word.end()
+        return (target_start, target_end), (reference_start, reference_end)
+
     def _find_matching_segments(
         self,
         target_sentence: str,
@@ -100,6 +127,16 @@ class SimilarityService:
                 target_end = target_tokens[target_index + best_length - 1]["end"]
                 reference_start = reference_tokens[best_reference_start]["start"]
                 reference_end = reference_tokens[best_reference_start + best_length - 1]["end"]
+                original_range = (target_start, target_end)
+
+                if (
+                    best_length / len(target_tokens) >= MIN_HIGHLIGHT_EDGE_COVERAGE
+                    and self._normalize_exact_text(target_sentence[target_start:target_end])
+                    == self._normalize_exact_text(reference_sentence[reference_start:reference_end])
+                ):
+                    (target_start, target_end), (reference_start, reference_end) = self._extend_matching_edges(
+                        target_sentence, reference_sentence, original_range, (reference_start, reference_end),
+                    )
 
                 target_text = target_sentence[target_start:target_end].strip()
                 reference_text = reference_sentence[reference_start:reference_end].strip()
@@ -110,6 +147,7 @@ class SimilarityService:
                         "start_position": target_start,
                         "end_position": target_end,
                         "token_count": best_length,
+                        "edges_extended": (target_start, target_end) != original_range,
                     })
 
                 target_index += best_length
@@ -261,7 +299,6 @@ class SimilarityService:
             if exact_index is not None and any(len(token) > 1 for token in clean.split()):
                 top_matches = [{"index": exact_index, "score": 1.0}, *top_matches]
 
-            covered_ranges: List[Tuple[int, int]] = []
             emitted_segments = []
             emitted_sentence_match = False
             best_sentence_match = None
@@ -293,7 +330,6 @@ class SimilarityService:
                     and normalized == self._normalize_exact_text(reference_sentence)
                 ):
                     emitted_segments = []
-                    covered_ranges = [(0, len(target_sentence))]
                     matches.append({
                         "page": target_item.get("page"),
                         "chapter": target_item.get("chapter"),
@@ -321,11 +357,24 @@ class SimilarityService:
                     ):
                         continue
 
-                    current_range = (segment["start_position"], segment["end_position"])
-                    if any(self._ranges_overlap(current_range, existing) for existing in covered_ranges):
-                        continue
+                    start, end = segment["start_position"], segment["end_position"]
+                    overlapping = [
+                        match for match in emitted_segments
+                        if self._ranges_overlap((start, end), (match["start_position"], match["end_position"]))
+                    ]
+                    if overlapping:
+                        # A later chunk can supply an edge omitted by an earlier
+                        # chunk from the same source. Keep the more complete span.
+                        if not segment["edges_extended"] or not all(
+                            match["source_document_id"] == reference.get("source_document_id")
+                            and match["matched_source"] == reference.get("matched_source", "")
+                            and start <= match["start_position"] < match["end_position"] <= end
+                            and (start, end) != (match["start_position"], match["end_position"])
+                            for match in overlapping
+                        ):
+                            continue
+                        emitted_segments = [match for match in emitted_segments if match not in overlapping]
 
-                    covered_ranges.append(current_range)
                     coverage_score = (
                         segment["token_count"] / target_token_count
                         if target_token_count else 0.0

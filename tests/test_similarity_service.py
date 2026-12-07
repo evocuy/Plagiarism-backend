@@ -234,6 +234,45 @@ def test_partial_match_preserves_exact_page_occurrence():
     assert match["page_end_position"] == 100 + match["end_position"]
 
 
+def test_matching_edges_do_not_include_different_words():
+    target = "Pada acuan teknis sistem menghitung volume data untuk evaluasi."
+    reference = "Dalam acuan teknis sistem menghitung volume data untuk pengujian."
+    matches = SimilarityService().find_sentence_matches(
+        [{"sentence": target}], [{"sentence": reference}], "source",
+    )
+
+    assert len(matches) == 1
+    assert matches[0]["sentence"] == "acuan teknis sistem menghitung volume data untuk"
+    assert matches[0]["reference_sentence"] == matches[0]["sentence"]
+
+
+def test_matching_edges_are_not_extended_for_short_segment():
+    target = "Sebagai acuan metode sensor merekam suhu harian untuk evaluasi kinerja jaringan komputer."
+    reference = "Sebagai acuan metode sensor untuk penelitian lain."
+    matches = SimilarityService().find_sentence_matches(
+        [{"sentence": target}], [{"sentence": reference}], "source",
+    )
+
+    assert [match["sentence"] for match in matches] == ["acuan metode sensor"]
+
+
+def test_later_chunk_from_same_source_can_supply_matching_edge(monkeypatch):
+    service = SimilarityService()
+    monkeypatch.setattr(service.tfidf_service, "find_top_matches", lambda **kwargs: [[
+        {"index": 0, "score": 0.90}, {"index": 1, "score": 0.89},
+    ]])
+    target = "Sebagai acuan teknis sistem menghitung volume data untuk evaluasi."
+    references = [
+        {"sentence": "Dalam acuan teknis sistem menghitung volume data untuk pengujian."},
+        {"sentence": "Sebagai acuan teknis sistem menghitung volume data untuk pengujian."},
+    ]
+    matches = service.find_sentence_matches([{"sentence": target}], references, "source")
+
+    assert len(matches) == 1
+    assert matches[0]["sentence"] == "Sebagai acuan teknis sistem menghitung volume data untuk"
+    assert matches[0]["reference_full_sentence"] == references[1]["sentence"]
+
+
 def test_exact_sentence_preserves_each_occurrence_on_same_page():
     service = SimilarityService()
     sentence = "Sistem informasi akademik membantu mahasiswa."

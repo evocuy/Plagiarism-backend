@@ -130,6 +130,38 @@ def test_wrapped_body_sentence_keeps_positions_and_highlights_both_lines(tmp_pat
     assert all(rectangle.y0 > 150 for rectangle in rectangles)
 
 
+def test_mostly_copied_sentence_highlights_equal_words_at_both_edges(tmp_path, monkeypatch):
+    path = make_pdf(tmp_path / "target.pdf", [
+        (72, "2.1 Kerangka Teori"),
+        (180, "Sebagai acuan, sistem menganalisis hasil"),
+        (198, "pengukuran sensor pada laboratorium."),
+    ])
+    service = PDFService()
+    target_chunks = service.extract_sentences_with_pages(path)
+    matches = SimilarityService().find_sentence_matches(
+        target_chunks,
+        [{"sentence": "Sebagai acuan, sistem menganalisis hasil pengukuran sensor pada lapangan."}],
+        "source.pdf",
+    )
+    assert len(matches) == 1
+    match = matches[0]
+    target_body = service.extract_text_from_pdf(path)["pages"][0]["body_text"]
+    assert target_body[match["page_start_position"]:match["page_end_position"]] == match["sentence"]
+
+    output = highlighted_pdf(service, path, matches, tmp_path, monkeypatch)
+    with pymupdf.open(output) as document:
+        page = document[0]
+        quads = [pymupdf.Quad(annot.vertices).rect for annot in page.annots()]
+        highlighted_words = []
+        for x0, y0, x1, y1, word, *_ in page.get_text("words"):
+            center = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
+            if any(center in quad for quad in quads):
+                highlighted_words.append(word)
+
+    assert len(quads) == 2
+    assert highlighted_words == "Sebagai acuan, sistem menganalisis hasil pengukuran sensor pada".split()
+
+
 def test_removed_heading_is_a_sentence_boundary_and_prose_is_preserved(tmp_path):
     path = make_pdf(tmp_path / "target.pdf", [
         (72, "Latar belakang penelitian ini membahas kebutuhan masyarakat"),

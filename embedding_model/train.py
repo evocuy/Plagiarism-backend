@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from itertools import product
 from pathlib import Path
@@ -33,20 +33,25 @@ INDONLI_CHECKSUMS = {
     "val": "56a553253453bb710fde569b72b0c78a2bc52898ed6eb92b7b6d695f42ed18f1",
     "test_expert": "70a798b476c0753c36b7f8cb0b15b69797f5679cc50988089699c47f718e01b1",
 }
+WORDNET_REVISION = "406bf83b3c507a3d1f26e88252d5d66893fd36bf"
+WORDNET_URL = f"https://raw.githubusercontent.com/omwn/omw-data/{WORDNET_REVISION}/wns/msa/wn-data-ind.tab"
+WORDNET_CHECKSUM = "aa4fffad11f83199a7a0ffe062aad65eb72216b47f3b2944b86cb806b4c1175a"
+
+
+def read_dataset(path: Path, url: str, expected: str) -> bytes:
+    data = path.read_bytes() if path.is_file() else b""
+    if hashlib.sha256(data).hexdigest() != expected:
+        with urlopen(url, timeout=45) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Checksum {path.name} berbeda dari rilis yang dipakai.")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return data
 
 
 def indonli_triplets(split: str, cache: Path) -> Iterable[Triplet]:
-    path = cache / f"indonli-{split}.jsonl"
-    expected = INDONLI_CHECKSUMS[split]
-    data = path.read_bytes() if path.is_file() else b""
-    if hashlib.sha256(data).hexdigest() != expected:
-        with urlopen(f"{INDONLI_URL}/{split}.jsonl", timeout=45) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError(f"Checksum IndoNLI {split} berbeda dari rilis yang dipakai.")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-
+    data = read_dataset(cache / f"indonli-{split}.jsonl", f"{INDONLI_URL}/{split}.jsonl", INDONLI_CHECKSUMS[split])
     by_premise = defaultdict(lambda: defaultdict(set))
     for line in data.splitlines():
         row = json.loads(line)
@@ -56,6 +61,36 @@ def indonli_triplets(split: str, cache: Path) -> Iterable[Triplet]:
         negatives = sorted((hypotheses["c"] | hypotheses["n"]) - hypotheses["e"])
         for positive, negative in product(positives, negatives):
             yield premise, positive, negative
+
+
+def wordnet_triplets(cache: Path, corpus: list[Triplet], seed: int) -> Iterable[Triplet]:
+    data = read_dataset(cache / "wordnet-bahasa-ind.tab", WORDNET_URL, WORDNET_CHECKSUM)
+    frequencies = Counter(word for triplet in corpus for text in triplet for word in text.split())
+    by_synset = defaultdict(set)
+    for line in data.decode("utf-8").splitlines():
+        fields = line.split("\t")
+        if len(fields) == 3 and fields[1] == "ind:lemma":
+            synset, _, lemma = fields
+            by_synset[synset].add(lemma.lower().replace("_", " "))
+
+    senses = defaultdict(set)
+    by_part_of_speech = defaultdict(set)
+    for synset, lemmas in by_synset.items():
+        by_part_of_speech[synset[-1]].update(lemmas)
+        for lemma in lemmas:
+            senses[lemma].add(synset)
+    vocabulary = {part: sorted(lemmas) for part, lemmas in by_part_of_speech.items()}
+
+    rng = np.random.default_rng(seed)
+    for synset, lemmas in by_synset.items():
+        anchor = max(sorted(lemmas), key=frequencies.__getitem__)
+        if frequencies[anchor] < 2:
+            continue
+        candidates = vocabulary[synset[-1]]
+        for synonym in sorted(lemmas - {anchor}):
+            negative = candidates[rng.integers(len(candidates))]
+            if not senses[negative].intersection(senses[anchor] | senses[synonym]):
+                yield anchor, synonym, negative
 
 
 def read_triplets(path: Path) -> Iterable[Triplet]:
@@ -73,12 +108,14 @@ def read_triplets(path: Path) -> Iterable[Triplet]:
             yield triplet
 
 
-def prepare_triplets(rows: Iterable[Triplet], preprocessor: PreprocessingService) -> list[Triplet]:
+def prepare_triplets(
+    rows: Iterable[Triplet], preprocessor: PreprocessingService, *, training: bool = False,
+) -> list[Triplet]:
     cleaned = {}
     for anchor, positive, negative in rows:
         triplet = (preprocessor.clean_text(anchor), preprocessor.clean_text(positive),
                    preprocessor.clean_text(negative))
-        if all(triplet) and triplet[2] not in triplet[:2]:
+        if all(triplet) and (not training or triplet[2] not in triplet[:2]):
             cleaned[triplet] = None
     return list(cleaned)
 
@@ -171,22 +208,58 @@ def evaluate(triplets: list[Triplet], projection: np.ndarray) -> dict:
     return {"embedding": _metrics(positive, negative), "tf_idf": _metrics(*baseline.T)}
 
 
+def benchmark_passage_pairs(path: Path, projection: np.ndarray, preprocessor: PreprocessingService) -> dict:
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    cases = [case for case in cases if case["source_lang"] == case["submission_lang"] == "id"]
+    pairs = [(preprocessor.clean_text(case["source_text"]), preprocessor.clean_text(case["submission_text"]))
+             for case in cases]
+    labels = np.array([case["is_plagiarized"] for case in cases])
+    candidates = list(dict.fromkeys(source for source, _ in pairs))
+    candidate_indices = {candidate: index for index, candidate in enumerate(candidates)}
+    queries = [submission for _, submission in pairs]
+    vectors, _ = normalize_rows(sentence_features(candidates + queries) @ projection)
+    source_vectors, query_vectors = np.split(vectors, [len(candidates)])
+    similarities = query_vectors @ source_vectors.T
+    sources = np.array([candidate_indices[source] for source, _ in pairs])
+    scores = similarities[np.arange(len(pairs)), sources].clip(-1, 1)
+    # Count ties against recall so a model returning identical vectors cannot pass.
+    ranks = (similarities >= scores[:, None] - 1e-6).sum(axis=1)
+    tfidf = TfidfService()
+    baseline = [tfidf.calculate_pair_similarity(source, submission) for source, submission in pairs]
+    baseline_rankings = tfidf.find_top_matches(queries, candidates, top_n=len(candidates))
+    baseline_ranks = []
+    for source, ranking in zip(sources, baseline_rankings):
+        own_score = next(candidate["score"] for candidate in ranking if candidate["index"] == source)
+        baseline_ranks.append(sum(candidate["score"] >= own_score - 1e-6 for candidate in ranking))
+    return {
+        "pairs": len(pairs),
+        "positive_pairs": int(labels.sum()),
+        "candidate_passages": len(candidates),
+        "embedding_positive_hits_at_5": int((ranks[labels] <= 5).sum()),
+        "tf_idf_positive_hits_at_5": int((np.asarray(baseline_ranks)[labels] <= 5).sum()),
+        "embedding_roc_auc": float(roc_auc_score(labels, scores)),
+        "tf_idf_roc_auc": float(roc_auc_score(labels, baseline)),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--epochs", type=int, default=16)
+    parser.add_argument("--epochs", type=int, default=6)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output-dir", type=Path, default=ARTIFACTS)
     parser.add_argument("--train-triplets", type=Path, default=DATA / "academic_train.jsonl")
     parser.add_argument("--test-triplets", type=Path, default=DATA / "academic_test.jsonl")
+    parser.add_argument("--benchmark-pairs", type=Path, help="Benchmark pasangan AR Tilik (JSON).")
     args = parser.parse_args()
     if args.epochs < 1:
         parser.error("--epochs minimal 1.")
 
     preprocessor = PreprocessingService()
     cache = args.output_dir / "data"
-    public_training = prepare_triplets(indonli_triplets("train", cache), preprocessor)
+    public_training = prepare_triplets(indonli_triplets("train", cache), preprocessor, training=True)
     validation = prepare_triplets(indonli_triplets("val", cache), preprocessor)
-    academic_training = prepare_triplets(read_triplets(args.train_triplets), preprocessor)
+    academic_training = prepare_triplets(read_triplets(args.train_triplets), preprocessor, training=True)
     academic_test = prepare_triplets(read_triplets(args.test_triplets), preprocessor)
     if not academic_training or not academic_test:
         parser.error("Data latihan dan uji akademik wajib punya triplet yang bisa dibandingkan.")
@@ -195,15 +268,21 @@ def main() -> None:
     if any(row[0] in training_anchors for row in academic_test):
         parser.error("Kalimat acuan uji akademik harus berbeda dari latihan.")
 
+    lexical_training = prepare_triplets(
+        wordnet_triplets(cache, public_training + academic_training, args.seed), preprocessor, training=True,
+    )
     # Give the smaller in-domain set more influence without repeating the public corpus.
-    training = public_training + academic_training * 12
+    training = public_training + lexical_training + academic_training * 40
+    print(f"triplets={len(training)} lexical={len(lexical_training)}", flush=True)
     projection, epoch, validation_metrics = train_projection(training, validation, epochs=args.epochs, seed=args.seed)
     public_test = prepare_triplets(indonli_triplets("test_expert", cache), preprocessor)
     report = {
         "dimensions": DIMENSIONS,
         "seed": args.seed,
         "indonli_revision": INDONLI_REVISION,
+        "wordnet_revision": WORDNET_REVISION,
         "public_training_triplets": len(public_training),
+        "lexical_training_triplets": len(lexical_training),
         "academic_training_triplets": len(academic_training),
         "epochs_run": args.epochs,
         "selected_epoch": epoch,
@@ -211,6 +290,8 @@ def main() -> None:
         "indonli_expert_test": evaluate(public_test, projection),
         "academic_test": evaluate(academic_test, projection),
     }
+    if args.benchmark_pairs:
+        report["academic_passage_test"] = benchmark_passage_pairs(args.benchmark_pairs, projection, preprocessor)
     checkpoint = save_checkpoint(projection, args.output_dir)
     report["model"] = checkpoint.stem
     report_path = checkpoint.with_suffix(".json")
