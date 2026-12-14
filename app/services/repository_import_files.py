@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,6 +22,7 @@ class ImportFile:
     path: Path
     relative_path: str
     document_type: str | None
+    cover_title: str | None = None
 
 
 def discover_pdfs(root: Path, document_type: str | None = None, limit: int | None = None) -> list[ImportFile]:
@@ -87,7 +88,7 @@ def prepare_import_pdf(
     prepared = ImportFile(directory / "repository.pdf", candidate.relative_path, candidate.document_type)
     validation = validate_pdf(candidate, structure, repository_output=prepared.path)
     digest, size = pdf_identity(prepared.path, max_bytes)
-    return prepared, digest, size, validation["repository_trim"]
+    return replace(prepared, cover_title=validation.get("cover_title")), digest, size, validation["repository_trim"]
 
 
 def copy_pdf_atomically(source: Path, target: Path, expected_digest: str, max_bytes: int) -> int:

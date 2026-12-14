@@ -8,6 +8,7 @@ from typing import Dict, Any, List, Optional
 import pymupdf
 
 from app.services import pdf_storage
+from app.services.cover_title_service import read_cover_title
 from app.services.pdf_limits import PDFLimitExceeded, PDFProcessingLimits
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / 'uploads'
@@ -342,6 +343,9 @@ class PDFService:
         with self._open_pdf(file_path) as doc:
             total_pages = len(doc)
             page_texts = self._read_page_texts(doc)
+            # Validate the cover while the upload is already open in the isolated
+            # validation process. Body extraction and chunking never need it.
+            cover_title = read_cover_title(doc[0]) if not filter_bab and total_pages else None
             start_page = 0
             end_page = total_pages - 1
             if filter_bab and total_pages > 1:
@@ -376,6 +380,7 @@ class PDFService:
 
         return {
             'full_text': '\n'.join(page['text'] for page in pages_data),
+            **({'cover_title': cover_title} if not filter_bab else {}),
             'extraction_version': PDF_EXTRACTION_VERSION,
             'total_pages': total_pages,
             'checked_pages_range': {

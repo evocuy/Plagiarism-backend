@@ -74,6 +74,21 @@ def rows(context):
     return [event for event in context.events if event["event"] == "file"]
 
 
+def test_import_reads_title_without_adding_cover_to_body_or_report(context):
+    from test_cover_titles import make_cover, TITLE
+
+    folder = context.root / "proposal"
+    folder.mkdir()
+    make_cover(folder / "a.pdf")
+    assert run(context, True)["imported"] == 1
+    doc = context.db.query(Document).one()
+    assert doc.cover_title == TITLE and doc.cover_title_status == "extracted"
+    assert TITLE not in doc.extracted_text
+    assert all(chunk.page_number > 1 for chunk in doc.chunks)
+    for private in ("Contoh Pribadi", "Orang Fiktif", "2200000000"):
+        assert private not in json.dumps([doc.extraction_metadata, context.events], default=str)
+
+
 def test_imports_only_ownerless_alumni_and_preserves_document_types(context):
     proposal = make_pdf(context.root / "proposal" / "Proposal A.PDF")
     make_pdf(context.root / "skripsi" / "Skripsi B.pdf", "skripsi")
@@ -83,6 +98,7 @@ def test_imports_only_ownerless_alumni_and_preserves_document_types(context):
     assert {document.document_type for document in documents} == {"proposal", "skripsi"}
     for document in documents:
         assert document.user_id is None and is_comparison_source(document)
+        assert document.cover_title is None and document.cover_title_status == "needs_review"
         assert document.extracted_text and document.cleaned_text
         assert document.extraction_metadata["repository_import"]["admin_identifier"] == "cihuy"
         assert context.db.query(DocumentChunk).filter_by(document_id=document.id).count() > 0

@@ -27,6 +27,7 @@ from app.services.pdf_service import PDFService
 from app.services.repository_candidate_service import RepositoryCandidateService
 from app.services.similarity_result_service import SimilarityResultService, source_code, source_label
 from app.services.similarity_service import SimilarityService
+from app.services.title_similarity_service import compare_titles
 from app.services.repository_policy_service import comparison_source_filters, is_comparison_source
 from app.services.error_service import CHECK_ERROR, EMBEDDING_ERROR, TEXT_ERROR, report_error
 
@@ -157,6 +158,7 @@ class RepositoryCheckService:
                     checksums.add(document.content_sha256)
                 repo_docs.append(document)
 
+            check_record.title_similarity = compare_titles(target_doc, repo_docs)
             self._set_progress(
                 check_record,
                 db,
@@ -230,6 +232,7 @@ class RepositoryCheckService:
                 return {
                     "check_id": check_record.id,
                     "target_document": target_doc.title,
+                    "title_similarity": check_record.title_similarity,
                     "highest_similarity_percentage": None,
                     "comparison_status": "no_comparison_sources",
                     "total_repository_checked": 0,
@@ -292,7 +295,7 @@ class RepositoryCheckService:
                         {
                             "repository_document_id": repo_doc.id,
                             "source_code": source_code(repo_doc.id),
-                            "title": repo_doc.title,
+                            "title": repo_doc.cover_title or repo_doc.title,
                             "similarity_score": round(score, 4),
                             "similarity_percentage": f"{round(score * 100, 2)}%",
                         }
@@ -401,6 +404,7 @@ class RepositoryCheckService:
             return {
                 "check_id": check_record.id,
                 "target_document": target_doc.title,
+                "title_similarity": check_record.title_similarity,
                 "highest_similarity_percentage": f"{round(max_score * 100, 2)}%",
                 "total_repository_checked": len(results),
                 "total_repository_available": candidate_result["total_repository_documents"],
@@ -552,7 +556,7 @@ class RepositoryCheckService:
             lexical_matches = self.similarity_service.find_sentence_matches(
                 target_sentences=target_chunks,
                 reference_sentences=reference_chunks,
-                matched_source=reference_doc.title,
+                matched_source=reference_doc.cover_title or reference_doc.title,
                 source_document_id=reference_doc.id,
                 threshold=0.70,
             )
@@ -632,6 +636,7 @@ class RepositoryCheckService:
 
         check_record.status = "processing"
         check_record.comparison_status = "available"
+        check_record.title_similarity = None
         check_record.progress = 0
         check_record.processing_stage = "queued"
         check_record.processing_message = "Pengecekan sedang menunggu untuk diproses."

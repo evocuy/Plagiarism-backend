@@ -275,6 +275,41 @@ def test_repository_check_uses_only_published_same_type_external_sources():
     assert get_check_matches(result["check_id"], current_user=owner, db=db)["total_repository_available"] == 1
 
 
+def test_title_suggestions_are_a_snapshot_independent_of_content_scores(monkeypatch):
+    monkeypatch.setenv("TITLE_SIMILARITY_THRESHOLD", "0.70")
+    db = _make_session()
+    owner = User(identifier="test-title", password="unused", role="mahasiswa")
+    db.add(owner)
+    db.flush()
+    title = "Analisis Kinerja Sistem Perpustakaan Digital"
+    target = Document(title="test.pdf", user_id=owner.id, file_path="test.pdf", document_type="proposal",
+                      cover_title=title, cover_title_status="extracted")
+    source = Document(title="a.pdf", file_path="a.pdf", source_origin="alumni", repository_status="published",
+                      document_type="proposal", cover_title=title, cover_title_status="extracted")
+    db.add_all([target, source,
+                Document(title="b.pdf", file_path="b.pdf", document_type="skripsi", source_origin="alumni",
+                         repository_status="published", cover_title=title),
+                Document(title="c.pdf", file_path="c.pdf", document_type="proposal", cover_title=title,
+                         source_origin="student", repository_status="published")])
+    db.commit()
+    service = _make_service(FakeTextService())
+
+    def run():
+        return service.run_repository_check(document_id=target.id, requester_user_id=owner.id,
+                                            db=db, auto_index_embeddings=False)
+
+    before = run()
+    assert before["title_similarity"]["source_codes"] == [f"AL-{source.id}"]
+    source.cover_title = "Pengukuran Kelembapan Tanah"
+    db.commit()
+    after = run()
+    assert after["title_similarity"]["count"] == 0
+    assert before["highest_similarity_percentage"] == after["highest_similarity_percentage"]
+    detail = get_check_matches(before["check_id"], current_user=owner, db=db)
+    assert detail["title_similarity"] == before["title_similarity"]
+    assert detail["cover_title"] == title
+
+
 def test_proposal_stays_without_comparison_sources_when_only_alumni_theses_exist():
     db = _make_session()
     target, _ = _create_pending_check(db)

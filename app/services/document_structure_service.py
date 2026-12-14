@@ -196,10 +196,13 @@ class DocumentStructureService:
                 "detected_chapters": [],
             }
 
-        return self.validate_chapter_metadata(
+        result = self.validate_chapter_metadata(
             extracted.get("chapter_validation") or {},
             canonical_type,
         )
+        if result["is_valid"]:
+            result["cover_title"] = extracted.get("cover_title")
+        return result
 
     def validate_chapter_metadata(
         self,

@@ -200,6 +200,8 @@ class RepositoryImportService:
                 stored_pdf, stored_digest, stored_size, trim_info = prepared
                 reference, row["bytes_stored"] = self._store_pdf(stored_pdf, stored_digest, stored_size)
                 document = Document(title=candidate.path.name, document_type=candidate.document_type,
+                                    cover_title=stored_pdf.cover_title,
+                                    cover_title_status="extracted" if stored_pdf.cover_title else "needs_review",
                                     file_path=reference, content_sha256=stored_digest, source_origin="alumni",
                                     user_id=None, repository_status="draft",
                                     extraction_metadata={"repository_import": {

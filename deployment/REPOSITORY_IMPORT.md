@@ -241,3 +241,41 @@ Setelah perbaikan dipasang, jalankan ulang `--dry-run` pada folder yang sama.
 Preview tidak mengimpor dokumen dan tidak memanggil embedding API. Versi cache
 ekstraksi dinaikkan ketika deteksi BAB berubah, sehingga ekstraksi/chunks lama
 dibangun ulang saat diperlukan. Riwayat dan skor pengecekan lama tidak diubah.
+## Judul dari cover dan saran judul serupa
+
+Validasi unggahan dan impor membaca blok judul di antara kop dan identitas pada
+halaman pertama. Kolom `cover_title` hanya memuat kandidat judul. Nama file lama
+tetap tersedia terpisah. Periksa `cover_title_status` untuk membedakan
+`pending` (dokumen lama), `extracted` (terbaca), dan `needs_review`
+(tata letak tidak meyakinkan). Pemeriksaan manual terhadap judul acuan
+diperlukan untuk mengukur akurasi. PDF hasil potong masih menyertakan cover.
+
+Setelah migrasi kolom berhasil, operator dapat menjalankan pratinjau pada
+dokumen alumni aktif dari lingkungan backend. Perintah berikut membaca
+PDF sumber dan hanya mencetak jumlah agregat.
+
+```bash
+python -m app.workers.backfill_cover_titles --limit 10
+python -m app.workers.backfill_cover_titles
+```
+
+Untuk menyimpan hasil ke database, operator dapat menjalankan
+`python -m app.workers.backfill_cover_titles --apply`. Dokumen yang sudah
+terbaca dilewati. Gunakan `--retry-review` jika aturan pembacaan sudah
+diperbarui. Kegagalan akses storage tetap bisa dicoba ulang. Perintah ini
+tidak membangun ulang embedding atau mengubah skor.
+
+Pada hasil baru, `GET /api/plagiarism/check/{id}/matches` memuat
+`title_similarity` dengan `label`, `count`, `source_codes`,
+`compared_count`, `missing_source_count`, dan `status`. Perhitungan memakai
+seluruh sumber aktif sejenis setelah deduplikasi, sebelum pemilihan kandidat
+isi. Koefisien Dice dihitung sebagai dua kali jumlah kata unik bersama
+dibagi jumlah kata unik kedua judul setelah normalisasi dan penghapusan
+kata penghubung. Ambang saran sementara `TITLE_SIMILARITY_THRESHOLD=0.70`
+bisa diubah. Saran judul tidak memengaruhi skor atau status kelulusan.
+
+Tampilkan cakupan bila status `partial`. Jika judul unggahan, semua judul
+sumber atau sumber pembanding tidak tersedia, jumlah bernilai `null`.
+Tampilkan nol hanya untuk perbandingan yang memang menemukan nol judul
+serupa. Pemeriksaan lama dan perbandingan langsung dua dokumen dapat
+mengembalikan `title_similarity: null`.

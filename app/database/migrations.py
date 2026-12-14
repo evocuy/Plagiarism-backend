@@ -186,6 +186,7 @@ def ensure_runtime_columns() -> None:
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0"))
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS started_at TIMESTAMP"))
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP"))
+        conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS title_similarity JSONB"))
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_plagiarism_checks_queue_status ON plagiarism_checks(status, queued_at, created_at)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_plagiarism_checks_user_queue_status ON plagiarism_checks(user_id, status, created_at)"))
@@ -203,6 +204,8 @@ def ensure_runtime_columns() -> None:
             WHERE status = 'completed' AND progress < 100
         """))
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS extracted_text TEXT"))
+        conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS cover_title VARCHAR(500)"))
+        conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS cover_title_status VARCHAR(20) NOT NULL DEFAULT 'pending'"))
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS cleaned_text TEXT"))
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS extraction_metadata JSONB"))
         conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS text_extracted_at TIMESTAMP"))

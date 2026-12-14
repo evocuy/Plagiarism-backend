@@ -117,6 +117,8 @@ class Document(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     title = Column(String, nullable=False)
+    cover_title = Column(String(500), nullable=True)
+    cover_title_status = Column(String(20), nullable=False, default="pending", server_default="pending")
     document_type = Column(String, default="skripsi")
     file_path = Column(String, nullable=False)
     # Byte identity for resumable alumni imports; old rows are filled lazily.
@@ -178,6 +180,7 @@ class PlagiarismCheck(Base):
     document_id = Column(Integer, ForeignKey("documents.id"))
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     overall_similarity = Column(Float, nullable=False)
+    title_similarity = Column(JSON, nullable=True)
     status = Column(String, default="completed")
     progress = Column(Integer, nullable=False, default=0)
     processing_stage = Column(String(64), nullable=True)

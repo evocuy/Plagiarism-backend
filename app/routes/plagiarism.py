@@ -213,6 +213,8 @@ def get_check_history(
             "owner_name": doc_user.name if doc_user else "Anonim",
             "owner_identifier": doc_user.identifier if doc_user else "-",
             "title": doc.title if doc else "Dokumen tidak ditemukan",
+            "cover_title": doc.cover_title if doc else None,
+            "cover_title_status": doc.cover_title_status if doc else None,
             "document_type": doc.document_type if doc else "Unknown",
             # Kept under the legacy key for current clients, but never expose
             # the server-side upload path outside the backend.
@@ -369,7 +371,8 @@ def _serialize_check_final_result(
 
     for rank, result in enumerate(stored_results, 1):
         similarity_ranks.setdefault(result.source_document_id, rank)
-        source_title = result.source_document.title if result.source_document else None
+        source = result.source_document
+        source_title = (source.cover_title or source.title) if source else None
         source_matches.append(
             {
                 "repository_document_id": result.source_document_id,
@@ -417,6 +420,7 @@ def _serialize_check_final_result(
                 "result_id": result.id,
                 "source_document_id": result.source_document_id,
                 "source_document_title": source_title,
+                "cover_title_status": source.cover_title_status if source else None,
                 "source_code": source_code(result.source_document_id),
                 "chapter": result.chapter,
                 "similarity_score": result.similarity_score,
@@ -448,6 +452,9 @@ def _serialize_check_final_result(
         "message": public_error_message(check.processing_message, CHECK_ERROR) if check.status == "failed" else check.processing_message,
         "error": public_error_message(check.error_message, CHECK_ERROR) if check.status == "failed" else None,
         "target_document": target_document.title if target_document else "Dokumen tidak ditemukan",
+        "cover_title": target_document.cover_title if target_document else None,
+        "cover_title_status": target_document.cover_title_status if target_document else None,
+        "title_similarity": check.title_similarity if is_completed else None,
         "comparison_status": check.comparison_status,
         "similarity_metric": SIMILARITY_METRIC,
         "overall_similarity": None if check.comparison_status == "no_comparison_sources" else check.overall_similarity,
@@ -472,7 +479,8 @@ def _serialize_check_final_result(
 
 def _serialize_top_comparison(result: SimilarityResult, rank: int) -> dict:
     """Serialize one repository document for the history's top-three view."""
-    source_title = result.source_document.title if result.source_document else None
+    source = result.source_document
+    source_title = (source.cover_title or source.title) if source else None
     pdf_available = bool(
         result.source_document and is_comparison_source(result.source_document)
         and watermark_service.resolve_source(result.source_document.file_path)
@@ -493,6 +501,7 @@ def _serialize_top_comparison(result: SimilarityResult, rank: int) -> dict:
             if match.source_page_number and match.source_page_number > 0
         }),
         "title": source_title or "Dokumen sumber tidak ditemukan",
+        "cover_title_status": source.cover_title_status if source else None,
         "document_type": result.source_document.document_type if result.source_document else None,
         "similarity_score": round(result.similarity_score, 4),
         "similarity_percentage": f"{round(result.similarity_score * 100, 2)}%",

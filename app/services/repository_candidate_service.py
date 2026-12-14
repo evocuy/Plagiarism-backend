@@ -193,7 +193,7 @@ class RepositoryCandidateService:
             reference_corpus.extend(
                 self.document_chunk_service.to_reference_corpus(
                     chunks=chunks,
-                    matched_source=document.title,
+                    matched_source=document.cover_title or document.title,
                     source_document_id=document.id,
                 )
             )
@@ -454,7 +454,7 @@ class RepositoryCandidateService:
                         "sentence": target_sentence,
                         "submitted_sentence": target_sentence,
                         "similarity": round(score * 100, 2),
-                        "matched_source": source_document.title,
+                        "matched_source": source_document.cover_title or source_document.title,
                         "source_document_id": source_document_id,
                         "source_chunk_index": row.get("chunk_index"),
                         "source_page": row.get("page_number"),

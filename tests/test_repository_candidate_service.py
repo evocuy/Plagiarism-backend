@@ -6,6 +6,7 @@ class FakeDocument:
     def __init__(self, document_id, title):
         self.id = document_id
         self.title = title
+        self.cover_title = None
         self.extraction_metadata = {"chunk_extraction_version": PDF_EXTRACTION_VERSION}
 
 
