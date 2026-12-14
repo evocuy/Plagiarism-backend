@@ -6,6 +6,26 @@ from sqlalchemy.orm import Session
 from app.models.schemas import SimilarityMatch, SimilarityResult
 
 
+def source_code(document_id: int) -> str:
+    """A stable pseudonym shared by matches, title suggestions and top-three results."""
+    return f"AL-{document_id}"
+
+
+def source_label(match: Dict[str, Any]) -> Optional[str]:
+    """Only accept structured locations. Never copy filenames or free text into a PDF label."""
+    document_id = match.get("source_document_id")
+    if type(document_id) is not int or document_id <= 0:
+        return None
+    parts = [source_code(document_id)]
+    chapter = re.fullmatch(r"bab_([1-5])", match.get("source_chapter") or "")
+    if chapter:
+        parts.append(f"BAB {chapter[1]}")
+    page = match.get("source_page")
+    if type(page) is int and page > 0:
+        parts.append(f"hlm. {page}")
+    return " | ".join(parts)
+
+
 class SimilarityResultService:
     @staticmethod
     def _count_words(text: Any) -> int:
@@ -140,8 +160,14 @@ class SimilarityResultService:
         matches: Iterable[Dict[str, Any]],
     ) -> int:
         match_records = []
+        stored_document_id = None
         for match in matches:
             similarity_percent = float(match.get("similarity") or 0.0)
+            document_id = match.get("source_document_id")
+            if document_id is None:
+                if stored_document_id is None:
+                    stored_document_id = db.get(SimilarityResult, result_id).source_document_id
+                document_id = stored_document_id
             match_records.append(
                 SimilarityMatch(
                     result_id=result_id,
@@ -149,6 +175,9 @@ class SimilarityResultService:
                     submitted_text=match.get("sentence") or "",
                     similarity_score=similarity_percent / 100,
                     page_number=match.get("page"),
+                    source_code=source_code(document_id),
+                    source_chapter=match.get("source_chapter"),
+                    source_page_number=match.get("source_page"),
                     start_position=match.get("start_position"),
                     end_position=match.get("end_position"),
                     page_start_position=match.get("page_start_position"),

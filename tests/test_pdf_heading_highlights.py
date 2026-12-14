@@ -162,6 +162,44 @@ def test_mostly_copied_sentence_highlights_equal_words_at_both_edges(tmp_path, m
     assert highlighted_words == "Sebagai acuan, sistem menganalisis hasil pengukuran sensor pada".split()
 
 
+def test_exact_copy_highlights_at_least_95_percent_of_known_body_words(tmp_path, monkeypatch):
+    lines = [
+        "Sebagai acuan, sistem menganalisis hasil pengukuran sensor pada laboratorium.",
+        "Pada pengujian kedua, petugas memeriksa seluruh laporan penggunaan perangkat.",
+        "Hubungan antarvariabel diukur menggunakan pendekatan statistik yang sama.",
+        "Hasil pengamatan tersebut menunjukkan perubahan pada tingkat kelembapan.",
+    ]
+    path = make_pdf(tmp_path / "copy.pdf", [(72, "BAB II")] + [
+        (140 + i * 24, text) for i, text in enumerate(lines)
+    ])
+    pdf = PDFService()
+    chunks = pdf.extract_sentences_with_pages(path)
+    matches = SimilarityService().find_sentence_matches(
+        chunks, [{"sentence": text} for text in lines], "reference.pdf",
+    )
+    output = highlighted_pdf(pdf, path, matches, tmp_path, monkeypatch)
+    with pymupdf.open(output) as result:
+        page = result[0]
+        boxes = [pymupdf.Quad(a.vertices).rect for a in page.annots()]
+        copied = [word for word in page.get_text("words") if word[1] > 110]
+        assert len(copied) == sum(len(line.split()) for line in lines)
+        covered = [word[4] for word in copied if any(
+            pymupdf.Point((word[0] + word[2]) / 2, (word[1] + word[3]) / 2) in box for box in boxes
+        )]
+        assert len(covered) / len(copied) >= .95
+        assert {"Sebagai", "Pada", "Hubungan"}.issubset(covered)
+
+
+def test_missing_first_chapter_never_turns_a_cover_into_a_chunk(tmp_path):
+    path = tmp_path / "missing-chapter.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 90), "Nama mahasiswa dan dosen pembimbing pada halaman depan.")
+        pdf.new_page().insert_text((72, 90), "BAB II\nSistem informasi mengelola kunjungan perpustakaan.")
+        pdf.save(path)
+    chunks = PDFService().extract_sentences_with_pages(str(path))
+    assert [chunk["page"] for chunk in chunks] == [2]
+
+
 def test_removed_heading_is_a_sentence_boundary_and_prose_is_preserved(tmp_path):
     path = make_pdf(tmp_path / "target.pdf", [
         (72, "Latar belakang penelitian ini membahas kebutuhan masyarakat"),

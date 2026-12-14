@@ -289,6 +289,9 @@ def ensure_runtime_columns() -> None:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_similarity_matches_page_number ON similarity_matches(page_number)"))
         conn.execute(text("ALTER TABLE similarity_matches ADD COLUMN IF NOT EXISTS page_start_position INTEGER"))
         conn.execute(text("ALTER TABLE similarity_matches ADD COLUMN IF NOT EXISTS page_end_position INTEGER"))
+        conn.execute(text("ALTER TABLE similarity_matches ADD COLUMN IF NOT EXISTS source_code VARCHAR(32)"))
+        conn.execute(text("ALTER TABLE similarity_matches ADD COLUMN IF NOT EXISTS source_chapter VARCHAR(50)"))
+        conn.execute(text("ALTER TABLE similarity_matches ADD COLUMN IF NOT EXISTS source_page_number INTEGER"))
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS support_tickets (
                 id SERIAL PRIMARY KEY,

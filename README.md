@@ -215,6 +215,39 @@ kecocokan menambahkan `page_start_position` dan `page_end_position`, yaitu offse
 karakter pada teks halaman yang sudah disaring. Field `start_position` dan
 `end_position` tetap relatif terhadap kalimat asal.
 
+## Membaca sumber sorotan
+
+Pada pemeriksaan baru, `GET /api/plagiarism/check/{id}/matches` memuat
+`results[].matches[].page_number` untuk halaman unggahan. Lokasi pembanding
+memakai `source_page_number` dan `source_chapter` (misalnya `bab_2`).
+Halaman pertama PDF sumber **setelah pemotongan** dihitung sebagai 1 (cover).
+Nomor cetak yang tertera di halaman bisa berbeda. Kode `AL-{id dokumen}`
+tetap sama walau peringkat berganti. Lokasi yang tidak terekam pada hasil lama
+tetap `null`. Jangan menggantinya dengan nomor halaman unggahan.
+
+Di `GET /api/plagiarism/check/{id}/top-matches`, `matched_page_numbers`
+merujuk ke unggahan dan `source_matched_page_numbers` ke PDF pembanding.
+PDF pembanding tetap memakai watermark dan pemeriksaan izin pengguna.
+Setiap anotasi sorotan menyimpan daftar sumber di catatan PDF. Jika margin
+cukup, label pertama juga dicetak dengan jumlah sumber tambahan.
+
+## Batas data embedding
+
+Pengindeksan, pengulangan batch gagal, dan pengindeksan ulang hanya mengirim
+teks bersih dari potongan dengan nomor halaman di atas 1. Potongan tanpa
+nomor halaman dilewati. Ini juga berlaku untuk dokumen tanpa cover.
+Filter ini tidak menghapus data yang pernah dikirim atau identitas yang
+mungkin disebut dalam isi BAB.
+
+Tim menyampaikan bahwa model dilatih secara lokal. Pengelola server inferensi,
+lokasi fisik, masa simpan teks dan log, serta kebijakan backup belum dikonfirmasi
+per 14 Desember 2026. Sebelum menyatakan data tetap di kampus, konfirmasi
+keempat hal itu kepada operator. Opsi internal adalah menjalankan layanan
+inferensi pada server kampus dengan akses terbatas dari worker, TLS dan
+autentikasi, tanpa pencatatan isi permintaan. Uji model, dimensi dan urutan
+vektor pada data sintetis sebelum mengganti endpoint. Perubahan bobot model
+memerlukan indeks ulang dengan identitas versi baru.
+
 ## Respons dan status indexing embedding
 
 Layanan embedding harus mengembalikan `index` integer unik untuk setiap input

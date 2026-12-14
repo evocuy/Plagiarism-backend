@@ -360,7 +360,7 @@ def test_visual_highlight_deduplication_keeps_one_annotation_per_target_segment(
 
     visual_matches = RepositoryCheckService._deduplicate_visual_highlight_matches(matches)
 
-    assert visual_matches == [matches[0]]
+    assert visual_matches == [{**matches[0], "source_labels": ["AL-4", "AL-6"]}]
 
 
 def test_status_endpoint_returns_progress_only_to_the_check_owner():
@@ -490,6 +490,7 @@ def test_matches_endpoint_returns_final_payload_after_progress_completes():
     assert payload["matches"] == [
         {
             "repository_document_id": source.id,
+            "source_code": f"AL-{source.id}",
             "title": "source.pdf",
             "similarity_score": 0.816,
             "similarity_percentage": "81.6%",
@@ -501,6 +502,9 @@ def test_matches_endpoint_returns_final_payload_after_progress_completes():
     assert payload["highlight_summary"]["source_documents"][0]["title"] == "source.pdf"
     assert payload["chapter_validation"]["has_warning"] is False
     assert payload["results"][0]["matches"][0]["submitted_text"] == "Kalimat target yang sama."
+    legacy = payload["results"][0]["matches"][0]
+    assert legacy["source_code"] == f"AL-{source.id}"
+    assert legacy["source_chapter"] is None and legacy["source_page_number"] is None
 
 
 def test_top_matches_endpoint_returns_only_three_highest_sources_for_history():
@@ -567,6 +571,7 @@ def test_top_matches_endpoint_returns_only_three_highest_sources_for_history():
 
     assert payload["total_repository_checked"] == 4
     assert payload["top_match_count"] == 3
+    assert payload["top_matches"][0]["source_code"] == f"AL-{sources[1].id}"
     assert [item["title"] for item in payload["top_matches"]] == [
         "source-2.pdf",
         "source-4.pdf",

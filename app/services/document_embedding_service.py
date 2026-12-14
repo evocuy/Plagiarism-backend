@@ -21,21 +21,28 @@ class DocumentEmbeddingService:
         self.document_chunk_service = document_chunk_service or DocumentChunkService()
         self.batch_size = batch_size
 
+    @staticmethod
+    def _body_chunks(document_id: int, db: Session) -> List[DocumentChunk]:
+        # Also enforce the cover boundary on old caches, retries and manual reindexing.
+        # Unknown page numbers cannot establish that the text came from the body.
+        return (
+            db.query(DocumentChunk)
+            .filter(
+                DocumentChunk.document_id == document_id,
+                DocumentChunk.chunk_type == "sentence",
+                DocumentChunk.page_number > 1,
+            )
+            .order_by(DocumentChunk.chunk_index.asc())
+            .all()
+        )
+
     def summarize_document_embeddings(
         self,
         document: Document,
         db: Session,
     ) -> Dict[str, Any]:
         self.document_chunk_service.get_or_build_sentence_chunks(document, db)
-        chunks = (
-            db.query(DocumentChunk)
-            .filter(
-                DocumentChunk.document_id == document.id,
-                DocumentChunk.chunk_type == "sentence",
-            )
-            .order_by(DocumentChunk.chunk_index.asc())
-            .all()
-        )
+        chunks = self._body_chunks(document.id, db)
         embeddable_chunks = [
             chunk for chunk in chunks
             if chunk.cleaned_text.strip()
@@ -145,15 +152,7 @@ class DocumentEmbeddingService:
             db,
             refresh_cache=refresh_chunks,
         )
-        chunks = (
-            db.query(DocumentChunk)
-            .filter(
-                DocumentChunk.document_id == document.id,
-                DocumentChunk.chunk_type == "sentence",
-            )
-            .order_by(DocumentChunk.chunk_index.asc())
-            .all()
-        )
+        chunks = self._body_chunks(document.id, db)
 
         chunks_to_embed = [
             chunk for chunk in chunks

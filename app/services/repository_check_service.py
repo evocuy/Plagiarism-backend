@@ -25,7 +25,7 @@ from app.services.document_embedding_service import DocumentEmbeddingService
 from app.services.document_text_service import DocumentTextService
 from app.services.pdf_service import PDFService
 from app.services.repository_candidate_service import RepositoryCandidateService
-from app.services.similarity_result_service import SimilarityResultService
+from app.services.similarity_result_service import SimilarityResultService, source_code, source_label
 from app.services.similarity_service import SimilarityService
 from app.services.repository_policy_service import comparison_source_filters, is_comparison_source
 from app.services.error_service import CHECK_ERROR, EMBEDDING_ERROR, TEXT_ERROR, report_error
@@ -291,6 +291,7 @@ class RepositoryCheckService:
                     results.append(
                         {
                             "repository_document_id": repo_doc.id,
+                            "source_code": source_code(repo_doc.id),
                             "title": repo_doc.title,
                             "similarity_score": round(score, 4),
                             "similarity_percentage": f"{round(score * 100, 2)}%",
@@ -871,6 +872,9 @@ class RepositoryCheckService:
                 SimilarityMatch.page_number,
                 SimilarityMatch.page_start_position,
                 SimilarityMatch.page_end_position,
+                SimilarityResult.source_document_id,
+                SimilarityMatch.source_chapter,
+                SimilarityMatch.source_page_number,
             )
             .join(SimilarityResult, SimilarityResult.id == SimilarityMatch.result_id)
             .filter(SimilarityResult.check_id == check_id)
@@ -881,6 +885,9 @@ class RepositoryCheckService:
             "page": match.page_number,
             "page_start_position": match.page_start_position,
             "page_end_position": match.page_end_position,
+            "source_document_id": match.source_document_id,
+            "source_chapter": match.source_chapter,
+            "source_page": match.source_page_number,
         } for match in stored_matches)
         self._generate_highlighted_pdf(
             check_record=check,
@@ -961,25 +968,22 @@ class RepositoryCheckService:
         matches: Iterable[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
         """Keep one PDF annotation for a target segment shared by many sources."""
-        visual_matches: List[Dict[str, Any]] = []
-        seen = set()
+        visual_matches = {}
         for match in matches or []:
             sentence = " ".join((match.get("sentence") or "").split()).casefold()
             if not sentence:
                 continue
-            key = (
-                match.get("page"),
-                sentence,
-                match.get("start_position"),
-                match.get("end_position"),
-                match.get("page_start_position"),
-                match.get("page_end_position"),
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            visual_matches.append(match)
-        return visual_matches
+            start, end = match.get("page_start_position"), match.get("page_end_position")
+            if start is None or end is None:
+                start, end = match.get("start_position"), match.get("end_position")
+            key = (match.get("page"), sentence, start, end)
+            if key not in visual_matches:
+                visual_matches[key] = {**match, "source_labels": []}
+            labels = visual_matches[key]["source_labels"]
+            label = source_label(match)
+            if label and label not in labels:
+                labels.append(label)
+        return list(visual_matches.values())
 
     def _notify_progress(
         self,

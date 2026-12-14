@@ -59,7 +59,7 @@ def embedding_document():
         db.flush()
         db.add_all([
             DocumentChunk(
-                document_id=document.id, chunk_type="sentence", chunk_index=index,
+                document_id=document.id, chunk_type="sentence", chunk_index=index, page_number=index + 2,
                 raw_text=sentence, cleaned_text=sentence.lower(),
             )
             for index, sentence in enumerate([
@@ -72,6 +72,26 @@ def embedding_document():
         service = MetadataDocumentEmbeddingService(provider)
         yield db, document, service, provider
     engine.dispose()
+
+
+def test_cover_and_unknown_pages_never_reach_provider_even_on_retry(embedding_document, monkeypatch):
+    db, document, service, provider = embedding_document
+    for index, page in enumerate([1, None], start=2):
+        db.add(DocumentChunk(document_id=document.id, chunk_type="sentence", chunk_index=index,
+                             page_number=page, raw_text="Identitas privat", cleaned_text="identitas privat",
+                             embedding_error="previous_error"))
+    db.commit()
+    sent = []
+    embed = provider.embed_texts
+
+    def record(texts):
+        sent.extend(texts)
+        return embed(texts)
+
+    monkeypatch.setattr(provider, "embed_texts", record)
+    result = service.ensure_document_embeddings(document, db, refresh_embeddings=True, retry_failed=True)
+    assert result["total_embeddable_chunks"] == result["total_indexed_chunks"] == len(sent) == 2
+    assert all("privat" not in text for text in sent)
 
 
 def test_retry_never_reports_completed_while_previous_chunk_failed(embedding_document):

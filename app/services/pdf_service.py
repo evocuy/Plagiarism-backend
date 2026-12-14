@@ -351,6 +351,11 @@ class PDFService:
             chapter_validation = self.detect_chapters_in_doc(
                 doc, document_type=document_type, page_texts=page_texts,
             )
+            # If BAB I cannot be located, never use a multi-page document's
+            # first page as the fallback body. Coverless PDFs can start at BAB I.
+            if filter_bab and total_pages > 1 and start_page == 0:
+                if not self._is_chapter_heading(page_texts[0], "I", "1"):
+                    start_page = 1
             pages_data = []
             body_chars = 0
             for page_num in range(start_page, end_page + 1):
@@ -448,6 +453,7 @@ class PDFService:
         with self._open_pdf(source) as doc:
             self._read_page_texts(doc)
             layouts = {}
+            margin_labels = {}
             body_chars = 0
             highlighted_ranges = set()
             for item in plagiarized_sentences:
@@ -498,16 +504,45 @@ class PDFService:
                             rectangles_by_line[line] |= word['rect']
                         else:
                             rectangles_by_line[line] = pymupdf.Rect(word['rect'])
+                labels = item.get("source_labels") or []
                 for rect in rectangles_by_line.values():
-                    self._add_highlight(page, rect)
+                    if self._add_highlight(page, rect, labels) and labels:
+                        margin_labels.setdefault(page_target, []).append((rect, labels))
+            for page_number, entries in margin_labels.items():
+                try:
+                    self._write_margin_labels(doc[page_number - 1], entries)
+                except (RuntimeError, ValueError):
+                    # The annotation already contains the complete source list.
+                    logger.warning("Unable to print margin labels on page %d", page_number)
             doc.save(str(output_path))
 
-    def _add_highlight(self, page, rect) -> None:
+    @staticmethod
+    def _write_margin_labels(page, entries) -> None:
+        """Keep the full list in the annotation even where the right margin is occupied."""
+        bounds = page.rect * page.derotation_matrix
+        occupied = [pymupdf.Rect(box) for _, box in page.get_bboxlog()]
+        for rect, labels in entries:
+            text = labels[0]
+            if len(labels) > 1:
+                text += f" +{len(labels) - 1}"
+            width = pymupdf.get_text_length(text, fontsize=6)
+            x = bounds.x1 - width - 5
+            baseline = (rect.y0 + rect.y1) / 2 + 2
+            box = pymupdf.Rect(x - 2, baseline - 7, bounds.x1 - 3, baseline + 2)
+            if x <= rect.x1 + 3 or not bounds.contains(box) or any(box.intersects(b) for b in occupied):
+                continue
+            page.insert_text((x, baseline), text, fontsize=6, color=(0.15, 0.25, 0.4))
+            occupied.append(box)
+
+    def _add_highlight(self, page, rect, labels) -> bool:
         try:
             annot = page.add_highlight_annot(rect)
             annot.set_colors(stroke=[1.0, 1.0, 0.0])
+            if labels:
+                annot.set_info(title="Sumber", content="\n".join(labels))
             annot.update()
+            return True
         except Exception:
             # Some PDFs produce invalid quad geometry for specific search rects.
             # Keep generating the report instead of failing the whole check.
-            return
+            return False

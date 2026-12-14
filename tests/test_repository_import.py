@@ -108,7 +108,8 @@ def test_identical_files_and_repeated_runs_do_not_duplicate_or_reembed(context):
 
 def test_retry_indexes_only_failed_chunks_and_keeps_successful_vectors(context):
     make_pdf(context.root / "proposal" / "a.pdf")
-    context.embeddings.fail_chunk_index = 1
+    # The fixture starts with BAB I on page 1, which the embedding service skips.
+    context.embeddings.fail_chunk_index = 2
     first = run(context, True)
     assert first["imported"] == 1 and first["embedding_failed"] == 1 and first["failed"] == 1
     document = context.db.query(Document).one()

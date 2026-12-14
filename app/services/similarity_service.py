@@ -193,6 +193,9 @@ class SimilarityService:
                     "sentence": sentence,
                     "matched_source": matched_source,
                     "source_document_id": source_document_id,
+                    "source_chunk_index": item.get("chunk_index"),
+                    "source_page": item.get("page"),
+                    "chapter": item.get("chapter"),
                 })
 
         return reference_corpus
@@ -340,6 +343,7 @@ class SimilarityService:
                         "source_document_id": reference.get("source_document_id"),
                         "source_chunk_index": reference.get("source_chunk_index"),
                         "source_page": reference.get("source_page"),
+                        "source_chapter": reference.get("chapter"),
                         "reference_sentence": reference_sentence,
                         "reference_full_sentence": reference_sentence,
                         "match_type": "sentence",
@@ -389,6 +393,7 @@ class SimilarityService:
                         "source_document_id": reference.get("source_document_id"),
                         "source_chunk_index": reference.get("source_chunk_index"),
                         "source_page": reference.get("source_page"),
+                        "source_chapter": reference.get("chapter"),
                         "reference_sentence": segment["reference_text"],
                         "reference_full_sentence": reference_sentence,
                         "match_type": "segment",
@@ -426,6 +431,7 @@ class SimilarityService:
                 "source_document_id": reference.get("source_document_id"),
                 "source_chunk_index": reference.get("source_chunk_index"),
                 "source_page": reference.get("source_page"),
+                "source_chapter": reference.get("chapter"),
                 "reference_sentence": reference_sentence,
                 "reference_full_sentence": reference_sentence,
                 "match_type": "sentence",

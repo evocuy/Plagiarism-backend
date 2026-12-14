@@ -18,7 +18,7 @@ from app.services.pdf_download import pdf_download
 from app.services.pdf_storage import pdf_available
 from app.services.check_ownership_service import student_check_filter, student_owns_check
 from app.services.check_queue_service import CheckQueueService
-from app.services.similarity_result_service import SimilarityResultService
+from app.services.similarity_result_service import SimilarityResultService, source_code
 from app.services.watermark_service import WatermarkService
 from app.routes.auth import get_current_user
 from app.services.repository_policy_service import comparison_source_filters, is_comparison_source
@@ -373,6 +373,7 @@ def _serialize_check_final_result(
         source_matches.append(
             {
                 "repository_document_id": result.source_document_id,
+                "source_code": source_code(result.source_document_id),
                 "title": source_title or "Dokumen sumber tidak ditemukan",
                 "similarity_score": round(result.similarity_score, 4),
                 "similarity_percentage": f"{round(result.similarity_score * 100, 2)}%",
@@ -389,6 +390,9 @@ def _serialize_check_final_result(
                     "similarity_score": match.similarity_score,
                     "similarity_percentage": f"{round(match.similarity_score * 100, 2)}%",
                     "page_number": match.page_number,
+                    "source_code": match.source_code or source_code(result.source_document_id),
+                    "source_page_number": match.source_page_number,
+                    "source_chapter": match.source_chapter,
                     "start_position": match.start_position,
                     "end_position": match.end_position,
                     "page_start_position": match.page_start_position,
@@ -413,6 +417,7 @@ def _serialize_check_final_result(
                 "result_id": result.id,
                 "source_document_id": result.source_document_id,
                 "source_document_title": source_title,
+                "source_code": source_code(result.source_document_id),
                 "chapter": result.chapter,
                 "similarity_score": result.similarity_score,
                 "similarity_percentage": f"{round(result.similarity_score * 100, 2)}%",
@@ -432,6 +437,7 @@ def _serialize_check_final_result(
     highlight_summary = similarity_result_service.summarize_highlight_matches(persisted_highlight_matches)
     for source in highlight_summary["source_documents"]:
         source["similarity_rank"] = similarity_ranks[source["document_id"]]
+        source["source_code"] = source_code(source["document_id"])
 
     return {
         "check_id": check.id,
@@ -481,6 +487,11 @@ def _serialize_top_comparison(result: SimilarityResult, rank: int) -> dict:
     return {
         "rank": rank,
         "repository_document_id": result.source_document_id,
+        "source_code": source_code(result.source_document_id),
+        "source_matched_page_numbers": sorted({
+            match.source_page_number for match in result.matches
+            if match.source_page_number and match.source_page_number > 0
+        }),
         "title": source_title or "Dokumen sumber tidak ditemukan",
         "document_type": result.source_document.document_type if result.source_document else None,
         "similarity_score": round(result.similarity_score, 4),
