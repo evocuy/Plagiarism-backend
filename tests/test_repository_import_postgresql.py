@@ -88,13 +88,23 @@ def test_checksum_migration_is_nullable_indexed_and_preserves_history(postgres, 
         identifier, check_id = document.id, check.id
     with postgres.begin() as conn:
         conn.execute(text("ALTER TABLE documents DROP COLUMN content_sha256"))
+        conn.execute(text("ALTER TABLE documents DROP COLUMN cover_title, DROP COLUMN cover_title_status"))
+        conn.execute(text("ALTER TABLE plagiarism_checks DROP COLUMN title_similarity, DROP COLUMN score_explanation"))
+        conn.execute(text("ALTER TABLE similarity_matches DROP COLUMN source_code, "
+                          "DROP COLUMN source_chapter, DROP COLUMN source_page_number"))
     monkeypatch.setattr(migrations, "engine", postgres)
     migrations.ensure_runtime_columns()
     migrations.ensure_runtime_columns()
     column = next(column for column in inspect(postgres).get_columns("documents") if column["name"] == "content_sha256")
     assert column["nullable"] is True
     assert "ix_documents_content_sha256" in {index["name"] for index in inspect(postgres).get_indexes("documents")}
+    assert {"source_code", "source_chapter", "source_page_number"} <= {
+        item["name"] for item in inspect(postgres).get_columns("similarity_matches")}
     with sessionmaker(bind=postgres)() as db:
+        assert db.get(Document, identifier).cover_title_status == "pending"
+        assert db.get(Document, identifier).cover_title is None
+        assert db.get(PlagiarismCheck, check_id).title_similarity is None
+        assert db.get(PlagiarismCheck, check_id).score_explanation is None
         assert db.get(Document, identifier).content_sha256 is None
         assert db.get(Document, identifier).title == "Historical PDF"
         assert db.get(PlagiarismCheck, check_id).overall_similarity == .42

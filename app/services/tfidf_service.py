@@ -6,7 +6,51 @@ from sklearn.metrics.pairwise import cosine_similarity
 from app.services.pdf_limits import PDFLimitExceeded, positive_int_setting
 
 
+_sentence_features = TfidfVectorizer(ngram_range=(1, 2)).build_analyzer()
+
+
+def _content_features(text: str):
+    for sentence in text.splitlines():
+        yield from _sentence_features(sentence)
+
+
 class TfidfService:
+    def score_repository_pair(self, target: str, source: str) -> tuple[float, dict]:
+        """Cosine of normalized word and word-pair vectors, including its additive parts."""
+        vectorizer = TfidfVectorizer(analyzer=_content_features, sublinear_tf=True)
+        evidence = {
+            "method": "pair_tfidf_unigram_bigram_logtf_v1",
+            "idf_scope": "document_pair",
+            "shared_words": 0, "shared_word_pairs": 0,
+            "word_contribution": 0.0, "word_pair_contribution": 0.0,
+        }
+        if not target or not source:
+            return 0.0, evidence
+        try:
+            matrix = vectorizer.fit_transform([target, source])
+        except ValueError as error:
+            if "empty vocabulary" not in str(error):
+                raise
+            return 0.0, evidence
+
+        # TfidfVectorizer uses L2 normalization. Each product is a term of
+        # the cosine dot product. Only counts and weights leave this method.
+        shared = matrix[0].multiply(matrix[1]).tocsr()
+        names = vectorizer.get_feature_names_out()
+        words = pairs = 0
+        word_weight = pair_weight = 0.0
+        for index, weight in zip(shared.indices, shared.data):
+            if " " in names[index]:
+                pairs += 1
+                pair_weight += float(weight)
+            else:
+                words += 1
+                word_weight += float(weight)
+        evidence.update(shared_words=words, shared_word_pairs=pairs,
+                        word_contribution=round(word_weight, 8),
+                        word_pair_contribution=round(pair_weight, 8))
+        return min(1.0, word_weight + pair_weight), evidence
+
     def calculate_pair_similarity(self, text_a: str, text_b: str) -> float:
         text_a = (text_a or "").strip()
         text_b = (text_b or "").strip()

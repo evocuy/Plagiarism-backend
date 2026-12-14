@@ -187,6 +187,7 @@ def ensure_runtime_columns() -> None:
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS started_at TIMESTAMP"))
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP"))
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS title_similarity JSONB"))
+        conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS score_explanation JSONB"))
         conn.execute(text("ALTER TABLE plagiarism_checks ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_plagiarism_checks_queue_status ON plagiarism_checks(status, queued_at, created_at)"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_plagiarism_checks_user_queue_status ON plagiarism_checks(user_id, status, created_at)"))

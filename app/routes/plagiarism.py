@@ -455,6 +455,7 @@ def _serialize_check_final_result(
         "cover_title": target_document.cover_title if target_document else None,
         "cover_title_status": target_document.cover_title_status if target_document else None,
         "title_similarity": check.title_similarity if is_completed else None,
+        "score_explanation": check.score_explanation if is_completed else None,
         "comparison_status": check.comparison_status,
         "similarity_metric": SIMILARITY_METRIC,
         "overall_similarity": None if check.comparison_status == "no_comparison_sources" else check.overall_similarity,

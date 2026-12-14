@@ -120,7 +120,7 @@ class RepositoryCheckService:
             )
             try:
                 target_data = self.document_text_service.get_or_extract_text(target_doc, db)
-                clean_target = target_data["cleaned_text"]
+                clean_target = self.similarity_service.repository_scoring_text(target_data)
             except Exception as exc:
                 raise report_error(exc, TEXT_ERROR, operation="check_target_extraction").http_exception() from None
 
@@ -275,6 +275,7 @@ class RepositoryCheckService:
 
             results = []
             max_score = 0.0
+            best_evidence = None
             total_candidates = len(candidate_docs)
             for index, repo_doc in enumerate(candidate_docs, start=1):
                 progress = 60 + int(18 * index / max(total_candidates, 1))
@@ -288,15 +289,19 @@ class RepositoryCheckService:
                 )
                 try:
                     repo_data = self.document_text_service.get_or_extract_text(repo_doc, db)
-                    clean_repo = repo_data["cleaned_text"]
-                    score = self.similarity_service.calculate_clean_text_similarity(clean_target, clean_repo)
-                    max_score = max(max_score, score)
+                    clean_repo = self.similarity_service.repository_scoring_text(repo_data)
+                    score, evidence = self.similarity_service.tfidf_service.score_repository_pair(
+                        clean_target, clean_repo,
+                    )
+                    if best_evidence is None or score > max_score:
+                        max_score = score
+                        best_evidence = {**evidence, "source_code": source_code(repo_doc.id)}
                     results.append(
                         {
                             "repository_document_id": repo_doc.id,
                             "source_code": source_code(repo_doc.id),
                             "title": repo_doc.cover_title or repo_doc.title,
-                            "similarity_score": round(score, 4),
+                            "similarity_score": score,
                             "similarity_percentage": f"{round(score * 100, 2)}%",
                         }
                     )
@@ -307,6 +312,14 @@ class RepositoryCheckService:
                 raise RuntimeError("Tidak ada sumber yang berhasil dibandingkan.")
             results.sort(key=lambda item: item["similarity_score"], reverse=True)
             check_record.overall_similarity = max_score
+            check_record.score_explanation = {
+                **best_evidence,
+                "description": (
+                    "Skor tertinggi dihitung dari kata dan pasangan kata berurutan dalam teks bersih. "
+                    "Kata yang sama di banyak bagian dapat menaikkan skor walau hanya sedikit "
+                    "frasa panjang yang sama persis dan dapat disorot."
+                ),
+            }
             db.add(check_record)
             db.commit()
             db.refresh(check_record)
@@ -405,6 +418,7 @@ class RepositoryCheckService:
                 "check_id": check_record.id,
                 "target_document": target_doc.title,
                 "title_similarity": check_record.title_similarity,
+                "score_explanation": check_record.score_explanation,
                 "highest_similarity_percentage": f"{round(max_score * 100, 2)}%",
                 "total_repository_checked": len(results),
                 "total_repository_available": candidate_result["total_repository_documents"],
@@ -637,6 +651,7 @@ class RepositoryCheckService:
         check_record.status = "processing"
         check_record.comparison_status = "available"
         check_record.title_similarity = None
+        check_record.score_explanation = None
         check_record.progress = 0
         check_record.processing_stage = "queued"
         check_record.processing_message = "Pengecekan sedang menunggu untuk diproses."

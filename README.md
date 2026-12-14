@@ -215,6 +215,48 @@ kecocokan menambahkan `page_start_position` dan `page_end_position`, yaitu offse
 karakter pada teks halaman yang sudah disaring. Field `start_position` dan
 `end_position` tetap relatif terhadap kalimat asal.
 
+## Skor isi dan kalibrasi BE-6
+
+Pemeriksaan repositori baru memilih kandidat dari seluruh prodi dengan
+jenis dokumen yang sama. Kandidat isi tetap dipilih lewat pencarian vektor
+atau pencarian TF-IDF cadangan. Perbandingan judul berjalan terpisah.
+
+Untuk setiap pasangan naskah dan kandidat, backend memisahkan kalimat dan
+halaman lebih dulu agar pasangan kata tidak melintasi batas itu. Selanjutnya
+backend membersihkan teks BAB,
+mengubah huruf menjadi kecil, membuang karakter selain huruf dan spasi,
+merapikan spasi dan menghapus stopword. Stemming tidak aktif secara bawaan.
+Model `pair_tfidf_unigram_bigram_logtf_v1` membentuk fitur kata tunggal
+dan pasangan kata yang berurutan **sesudah pembersihan**. Bobot untuk
+fitur yang muncul sebanyak `f` kali adalah
+`(1 + ln(f)) × (1 + ln(3 / (1 + df)))`. Nilai `df` menghitung berapa
+dari dua dokumen yang memuat fitur itu. Bobot dinormalisasi dengan norma L2.
+Skor pasangan adalah hasil kali titik dua vektor tersebut. Ambil skor
+tertinggi di antara kandidat yang berhasil dibandingkan, lalu kalikan 100
+untuk tampilan persen. Jika sumber tidak tersedia, skor tetap tidak tersedia.
+
+Pasangan kata membedakan naskah dengan topik sama tetapi susunan berbeda.
+Frekuensi logaritmik membatasi dominasi istilah berulang. IDF per pasangan
+memungkinkan evaluasi tanpa membaca ulang semua isi repositori untuk setiap
+unggahan. Kelemahannya, kata umum di seluruh kampus tidak mendapat penurunan
+bobot berdasarkan frekuensi di kampus.
+
+Di `GET /api/plagiarism/check/{id}/matches`, tampilkan `score_explanation`
+bersama skor. `source_code` menunjuk kandidat terbaik. `shared_words` dan
+`shared_word_pairs` menghitung fitur unik bersama. `word_contribution` dan
+`word_pair_contribution` dijumlahkan untuk memperoleh skor pada skala 0–1
+dengan toleransi pembulatan. Sorotan memerlukan kecocokan frasa pada teks
+asli sehingga luas sorotan dapat berbeda dari skor. Gunakan penjelasan
+ini sebagai informasi kemiripan, tanpa menyimpulkan plagiarisme.
+
+Skor lama tidak dihitung ulang. Nilai `score_explanation` bisa `null` untuk
+riwayat lama, tanpa pembanding, atau perbandingan langsung dua dokumen
+yang masih memakai perhitungan kata tunggal. Saat membandingkan dua versi,
+gunakan naskah dan kandidat yang sama. Tes sintetis di
+`tests/test_content_calibration.py` mencakup salinan, penggantian objek,
+topik serupa, urutan terbalik dan topik berbeda. Validasi dengan paket
+berlabel dari tester masih diperlukan sebelum menetapkan target kampus.
+
 ## Membaca sumber sorotan
 
 Pada pemeriksaan baru, `GET /api/plagiarism/check/{id}/matches` memuat

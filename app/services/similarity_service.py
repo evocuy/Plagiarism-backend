@@ -29,6 +29,14 @@ class SimilarityService:
     def calculate_clean_text_similarity(self, clean_text_a: str, clean_text_b: str) -> float:
         return self.tfidf_service.calculate_pair_similarity(clean_text_a, clean_text_b)
 
+    def repository_scoring_text(self, extracted: Dict[str, Any]) -> str:
+        """Keep sentence and page boundaries before cleaning removes punctuation."""
+        body = extracted.get("full_text")
+        if not body:
+            return extracted["cleaned_text"]
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", body)
+        return "\n".join(self.clean_text(sentence) for sentence in sentences if sentence.strip())
+
     def _tokenize_with_positions(self, text: str) -> List[Dict[str, Any]]:
         tokens = []
         clean_cache = {}
