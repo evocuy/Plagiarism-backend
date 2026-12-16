@@ -2,6 +2,7 @@ import hashlib
 import logging
 import re
 from contextlib import contextmanager, nullcontext
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Dict, Any, List, Optional
@@ -523,28 +524,66 @@ class PDFService:
 
     @staticmethod
     def _write_margin_labels(page, entries) -> None:
-        """Keep the full list in the annotation even where the right margin is occupied."""
+        """Show the sources alongside the line even in viewers without rich notes."""
         bounds = page.rect * page.derotation_matrix
         occupied = [pymupdf.Rect(box) for _, box in page.get_bboxlog()]
         for rect, labels in entries:
-            text = labels[0]
-            if len(labels) > 1:
-                text += f" +{len(labels) - 1}"
-            width = pymupdf.get_text_length(text, fontsize=6)
-            x = bounds.x1 - width - 5
-            baseline = (rect.y0 + rect.y1) / 2 + 2
-            box = pymupdf.Rect(x - 2, baseline - 7, bounds.x1 - 3, baseline + 2)
-            if x <= rect.x1 + 3 or not bounds.contains(box) or any(box.intersects(b) for b in occupied):
-                continue
-            page.insert_text((x, baseline), text, fontsize=6, color=(0.15, 0.25, 0.4))
-            occupied.append(box)
+            for count in range(min(3, len(labels)), 0, -1):
+                lines = labels[:count]
+                if count < len(labels):
+                    lines[-1] += f" +{len(labels) - count}"
+                width = max(pymupdf.get_text_length(line, fontsize=6) for line in lines)
+                height = 7.5 * (count - 1)
+                baseline = (rect.y0 + rect.y1 - height) / 2 + 2
+                # Prefer the right margin. A tight right margin must not force
+                # a label on top of the line itself or other page content.
+                for x in (bounds.x1 - width - 5, bounds.x0 + 5):
+                    box = pymupdf.Rect(x - 2, baseline - 7, x + width + 2, baseline + height + 2)
+                    if (not bounds.contains(box) or box.intersects(rect)
+                            or any(box.intersects(b) for b in occupied)):
+                        continue
+                    page.insert_text((x, baseline), "\n".join(lines), fontsize=6,
+                                     lineheight=1.25, color=(0.15, 0.25, 0.4))
+                    occupied.append(box)
+                    break
+                else:
+                    continue
+                break
+
+    @staticmethod
+    def _set_source_note(page, annot, labels) -> None:
+        # PDFium replaces a highlight's non-empty /Contents with its own
+        # 200 x 200 pt hover box, ignoring /Popup. Preserve all sources in
+        # /Subj and rich text (/RC) without triggering that overlay.
+        annot.set_info(title="Sumber", subject="\n".join(labels))
+        body = "<br/>".join(escape(label) for label in labels)
+        rich_text = ('<body xmlns="http://www.w3.org/1999/xhtml">'
+                     f'<p style="font-size:9pt">{body}</p></body>')
+        page.parent.xref_set_key(annot.xref, "RC", pymupdf.get_pdf_str(rich_text))
+
+        # Readers that support explicit popup geometry get a closed, compact
+        # note below the highlight, or above it near the bottom of a page.
+        bounds = page.rect * page.derotation_matrix
+        anchor = annot.rect
+        width = min(bounds.width - 8, max(138, 24 + max(
+            pymupdf.get_text_length(line, fontsize=9) for line in labels
+        )))
+        height = min(24 + 12 * len(labels), 108)
+        if width <= 0:
+            return
+        x = min(max(anchor.x0, bounds.x0 + 4), bounds.x1 - width - 4)
+        for y in (anchor.y1 + 5, anchor.y0 - height - 5):
+            box = pymupdf.Rect(x, y, x + width, y + height)
+            if bounds.contains(box):
+                annot.set_popup(box)
+                break
 
     def _add_highlight(self, page, rect, labels) -> bool:
         try:
             annot = page.add_highlight_annot(rect)
             annot.set_colors(stroke=[1.0, 1.0, 0.0])
             if labels:
-                annot.set_info(title="Sumber", content="\n".join(labels))
+                self._set_source_note(page, annot, labels)
             annot.update()
             return True
         except Exception:

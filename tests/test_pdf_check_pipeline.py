@@ -116,10 +116,20 @@ def test_shared_passage_keeps_both_source_locations_in_api_and_pdf(tmp_path, mon
             with pymupdf.open(check.highlighted_file_path) as pdf:
                 page = pdf[1]
                 annotation, = page.annots()
-                assert set(annotation.info["content"].splitlines()) == {
+                labels = {
                     f"AL-{documents[1].id} | BAB 2 | hlm. 3",
                     f"AL-{documents[2].id} | BAB 3 | hlm. 4",
                 }
-                assert "AL-" in page.get_text()
+                assert annotation.info["title"] == "Sumber"
+                assert not annotation.info["content"]  # No fixed-size PDFium hover box.
+                assert set(annotation.info["subject"].splitlines()) == labels
+                rich_text = pdf.xref_get_key(annotation.xref, "RC")[1]
+                assert all(label in rich_text for label in labels)
+                assert labels.issubset(page.get_text().splitlines())
+                assert annotation.has_popup and not annotation.is_open
+                popup = annotation.popup_rect
+                assert 0 < popup.width <= 160 and 0 < popup.height <= 60
+                assert page.rect.contains(popup)
+                assert popup.y0 > annotation.rect.y1
                 assert "private-" not in page.get_text()
     engine.dispose()

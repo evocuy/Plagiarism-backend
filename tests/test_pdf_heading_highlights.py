@@ -25,6 +25,48 @@ def highlighted_pdf(service, path, matches, tmp_path, monkeypatch):
     return service.generate_highlighted_pdf(path, matches, "result.pdf")
 
 
+def test_source_note_near_page_bottom_opens_above_the_highlight():
+    labels = ["AL-1 | BAB 3 | hlm. 43", "AL-2 | BAB 3 | hlm. 64"]
+    with pymupdf.open() as document:
+        page = document.new_page(width=380, height=250)
+        assert PDFService()._add_highlight(page, pymupdf.Rect(265, 215, 364, 232), labels)
+        annotation, = page.annots()
+        assert page.rect.contains(annotation.popup_rect)
+        assert annotation.popup_rect.y1 < annotation.rect.y0
+
+
+def test_source_labels_use_free_left_margin_and_preserve_extra_sources():
+    labels = [f"AL-{i} | BAB 1 | hlm. 3" for i in range(1, 6)]
+    with pymupdf.open() as document:
+        page = document.new_page(width=380, height=250)
+        rect = pymupdf.Rect(120, 90, 235, 105)
+        page.insert_text((310, 100), "Catatan")
+        service = PDFService()
+        assert service._add_highlight(page, rect, labels)
+        service._write_margin_labels(page, [(rect, labels)])
+        annotation, = page.annots()
+        assert annotation.info["subject"].splitlines() == labels
+        assert page.search_for(labels[0])[0].x1 < rect.x0
+        assert page.search_for(labels[2] + " +2")
+        assert not page.search_for(labels[3])
+
+
+def test_source_labels_never_cover_text_when_both_margins_are_full():
+    labels = ["AL-1 | BAB 3 | hlm. 43"]
+    with pymupdf.open() as document:
+        page = document.new_page(width=380, height=250)
+        page.insert_text((5, 100), "Catatan kiri")
+        page.insert_text((310, 100), "Catatan kanan")
+        original = page.get_text()
+        rect = pymupdf.Rect(100, 90, 260, 105)
+        service = PDFService()
+        assert service._add_highlight(page, rect, labels)
+        service._write_margin_labels(page, [(rect, labels)])
+        assert page.get_text() == original
+        annotation, = page.annots()
+        assert annotation.info["subject"].splitlines() == labels
+
+
 def test_identical_structural_headings_do_not_create_similarity_or_highlights(tmp_path, monkeypatch):
     headings = [(72, "BAB I"), (94, "PENDAHULUAN"), (116, "1.1 Latar Belakang")]
     target_path = make_pdf(tmp_path / "target.pdf", headings + [

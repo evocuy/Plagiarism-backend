@@ -270,8 +270,15 @@ tetap `null`. Jangan menggantinya dengan nomor halaman unggahan.
 Di `GET /api/plagiarism/check/{id}/top-matches`, `matched_page_numbers`
 merujuk ke unggahan dan `source_matched_page_numbers` ke PDF pembanding.
 PDF pembanding tetap memakai watermark dan pemeriksaan izin pengguna.
-Setiap anotasi sorotan menyimpan daftar sumber di catatan PDF. Jika margin
-cukup, label pertama juga dicetak dengan jumlah sumber tambahan.
+Pada PDF sorotan yang baru dibuat, hingga tiga label sumber dicetak di margin
+kanan atau kiri. Tanda `+N` menunjukkan jumlah sumber lain. Jika kedua margin
+penuh, label dilewati agar tulisan asli tetap terbaca. Daftar lengkap tetap
+tersimpan pada anotasi PDF (`/Subj` dan `/RC`) dan tersedia lewat `/matches`.
+
+Kolom `/Contents` sorotan dibiarkan kosong agar Chrome tidak menutupi teks
+dengan kotak kuning saat kursor melintas. Pembaca PDF yang mendukung
+pengaturan posisi catatan mendapat pop-up kecil di bawah atau di atas
+sorotan. PDF hasil lama tetap memakai tampilan sebelumnya sampai dibuat ulang.
 
 ## Batas data embedding
 
