@@ -281,14 +281,19 @@ nomor halaman dilewati. Ini juga berlaku untuk dokumen tanpa cover.
 Filter ini tidak menghapus data yang pernah dikirim atau identitas yang
 mungkin disebut dalam isi BAB.
 
-Tim menyampaikan bahwa model dilatih secara lokal. Pengelola server inferensi,
-lokasi fisik, masa simpan teks dan log, serta kebijakan backup belum dikonfirmasi
-per 14 Desember 2026. Sebelum menyatakan data tetap di kampus, konfirmasi
-keempat hal itu kepada operator. Opsi internal adalah menjalankan layanan
-inferensi pada server kampus dengan akses terbatas dari worker, TLS dan
-autentikasi, tanpa pencatatan isi permintaan. Uji model, dimensi dan urutan
-vektor pada data sintetis sebelum mengganti endpoint. Perubahan bobot model
-memerlukan indeks ulang dengan identitas versi baru.
+Menurut konfirmasi tim proyek pada 16 Desember 2026, pihak kampus mengelola
+layanan embedding di VM kampus. Layanan langsung membuang teks masukan setelah
+menghasilkan vektor. Backend pemeriksa tetap menyimpan potongan teks dan vektor
+yang diperlukan untuk pencarian dan pencocokan di PostgreSQL. Konfirmasi ini
+mencakup layanan embedding. Kebijakan log perantara dan backup infrastruktur
+belum diaudit secara terpisah.
+
+Layanan inferensi sudah berada di kampus. Untuk membatasi jalur pengiriman,
+operator dapat memakai endpoint internal dengan TLS dan autentikasi, membatasi
+akses ke API dan worker yang memerlukannya, dan menonaktifkan pencatatan isi
+permintaan. Uji model, dimensi dan urutan vektor pada data sintetis sebelum
+mengganti endpoint. Perubahan bobot model memerlukan indeks ulang dengan
+identitas versi baru.
 
 ## Respons dan status indexing embedding
 

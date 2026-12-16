@@ -1,8 +1,37 @@
-# BE-9 – Inventaris dan rencana retensi repositori lama
+# BE-9 – Retensi repositori lama
+
+## Laporan 16 Desember 2026 (WITA)
+
+Keputusan yang diterima mencakup penghapusan PDF lama yang sudah tidak
+digunakan. Pemeriksaan dilakukan pada VM aplikasi. Tidak ada penghapusan
+rekaman database atau perubahan izin akses dalam pekerjaan ini.
+
+| Lokasi logis | Tindakan 16 Desember | Hasil verifikasi |
+|---|---|---|
+| Dua folder impor lama batch kedua di VM | Hapus 429 PDF yang cocok dengan checksum arsip | 341 dan 88 PDF dihapus. Kedua folder berisi 0 PDF sesudahnya. |
+| Dua folder penolakan batch kedua di VM | Hapus 71 PDF yang ditolak | 59 dan 12 PDF dihapus. Kedua folder berisi 0 PDF sesudahnya. |
+| Unggahan yang cocok dengan checksum arsip | Pertahankan sambil menunggu keputusan untuk file yang masih terhubung | Dari 53 rekaman, 42 objek MinIO dan 6 berkas lokal tersedia. Lima sudah tidak ditemukan sebelum tindakan. Setiap rekaman terhubung dengan satu pemeriksaan selesai. |
+| Backup database 19 November | Tidak diubah | Status retensi dan akses menunggu pengelola backup. |
+| Metadata alumni arsip dan riwayat | Pertahankan relasi dan isi riwayat | Tetap ada 530 metadata arsip, 64 pemeriksaan, 1.278 skor dan 81.253 kecocokan. |
+| Repositori pembanding aktif | Pertahankan semua PDF | 443 pembanding aktif. Pengisian judul terpisah menghasilkan 438 judul terbaca dan 5 perlu ditinjau. |
+
+Sebelum penghapusan, pemeriksaan memastikan keempat folder berada di lokasi
+impor lama yang dituju, tiada tautan simbolis atau berkas dengan lebih dari
+satu tautan fisik, dan aplikasi tidak merujuk langsung ke folder tersebut.
+Checksum 500 berkas berbeda dari checksum PDF sebelum maupun sesudah pemotongan
+di repositori aktif. Daftar dan identitas berkas diperiksa ulang sebelum
+penghapusan. Total ukuran berkas yang dihapus dari folder itu 1.218.585.232
+byte. Laporan ini tidak mencakup salinan infrastruktur atau jaminan penghapusan
+fisik pada perangkat penyimpanan.
+
+Keputusan sementara untuk riwayat adalah mempertahankan skor, metadata dan
+kutipan lama. Penghapusan unggahan yang masih terkait dapat memengaruhi
+pemeriksaan ulang dan pembuatan ulang PDF sorotan. Tindakan pada unggahan
+tersebut, backup dan kutipan memerlukan keputusan terpisah.
+
+## Acuan sebelum tindakan
 
 Rencana disusun 14 Desember 2026. Angka di bawah adalah acuan audit 12 Desember.
-Belum ada tindakan penguncian, pemindahan, atau penghapusan dalam pekerjaan ini.
-Status fisik saat ini perlu diverifikasi kembali oleh operator yang berwenang.
 
 | Lokasi logis | Acuan 12 Desember | Status per 14 Desember | Usulan tindakan setelah ada izin |
 |---|---:|---|---|
