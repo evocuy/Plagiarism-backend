@@ -57,6 +57,19 @@ sudo docker compose -p backend run --rm --no-deps -T backend \
   python -m app.workers.repair_highlighted_pdfs 123 124
 ```
 
+Untuk memperbarui tampilan PDF yang **sudah tersedia**, tambahkan
+`--refresh-existing` dan tuliskan hanya ID yang ingin diperbarui.
+Opsi ini mengganti PDF hasil untuk ID terpilih. PDF unggahan asli harus
+masih dapat dibaca. Worker memakai kecocokan yang sudah tersimpan tanpa
+menghitung ulang skor atau mengirim teks ke layanan embedding.
+Jika tidak ada kecocokan sumber atau tidak satu pun sorotan interaktif
+berhasil dibuat, PDF yang sudah tersedia tetap dipertahankan.
+
+```bash
+sudo docker compose -p backend run --rm --no-deps -T backend \
+  python -m app.workers.repair_highlighted_pdfs --refresh-existing 123 124
+```
+
 ## Salin dan alihkan PDF lama
 
 Inventaris membaca referensi PostgreSQL dan memeriksa PDF di disk, termasuk

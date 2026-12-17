@@ -270,15 +270,19 @@ tetap `null`. Jangan menggantinya dengan nomor halaman unggahan.
 Di `GET /api/plagiarism/check/{id}/top-matches`, `matched_page_numbers`
 merujuk ke unggahan dan `source_matched_page_numbers` ke PDF pembanding.
 PDF pembanding tetap memakai watermark dan pemeriksaan izin pengguna.
-Pada PDF sorotan yang baru dibuat, hingga tiga label sumber dicetak di margin
-kanan atau kiri. Tanda `+N` menunjukkan jumlah sumber lain. Jika kedua margin
-penuh, label dilewati agar tulisan asli tetap terbaca. Daftar lengkap tetap
-tersimpan pada anotasi PDF (`/Subj` dan `/RC`) dan tersedia lewat `/matches`.
+Di pembaca PDF bawaan Chrome dan Edge, arahkan kursor ke tulisan yang
+disorot. Kotak biru kecil menampilkan kode, BAB, dan halaman sumber di
+pinggir baris. Pada baris selebar halaman, kotak dapat muncul di bawah atau
+di atas teks. Kotak hilang saat kursor keluar. Jika ruang cukup, hingga
+tiga label juga dicetak di margin untuk pembaca tanpa dukungan hover.
+Tanda `+N` menunjukkan jumlah sumber lain. Daftar lengkap tersimpan pada
+anotasi PDF (`/Subj` dan `/RC`) dan tersedia lewat `/matches`.
 
-Kolom `/Contents` sorotan dibiarkan kosong agar Chrome tidak menutupi teks
-dengan kotak kuning saat kursor melintas. Pembaca PDF yang mendukung
-pengaturan posisi catatan mendapat pop-up kecil di bawah atau di atas
-sorotan. PDF hasil lama tetap memakai tampilan sebelumnya sampai dibuat ulang.
+Backend menggunakan tampilan rollover bawaan PDF (`/AP/R` dan `/MK/RI`),
+tanpa JavaScript atau aksi kirim data. Kolom `/Contents` sorotan tetap
+kosong agar Chrome tidak membuka kotak kuning berukuran tetap. PDF lama
+mempertahankan tampilan sebelumnya sampai
+[dibuat ulang dari kecocokan tersimpan](deployment/MINIO_PDF_STORAGE.md#pulihkan-pdf-highlight-yang-hilang).
 
 ## Batas data embedding
 

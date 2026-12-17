@@ -1,4 +1,4 @@
-"""Restore missing highlight PDFs for explicitly selected checks."""
+"""Restore missing highlight PDFs or explicitly refresh selected reports."""
 from __future__ import annotations
 
 import argparse
@@ -8,6 +8,10 @@ import json
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Buat ulang PDF highlight dari hasil cek yang sudah tersimpan.")
     parser.add_argument("check_ids", type=int, nargs="+", metavar="CHECK_ID")
+    parser.add_argument(
+        "--refresh-existing", action="store_true",
+        help="Ganti juga PDF yang sudah tersedia untuk ID yang dipilih, memakai kecocokan tersimpan.",
+    )
     args = parser.parse_args(argv)
     if any(check_id < 1 for check_id in args.check_ids):
         parser.error("CHECK_ID harus positif.")
@@ -21,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     for check_id in dict.fromkeys(args.check_ids):
         with SessionLocal() as db:
             try:
-                status = service.repair_highlighted_pdf(check_id, db)
+                status = service.repair_highlighted_pdf(check_id, db, refresh_existing=args.refresh_existing)
                 row = {"check_id": check_id, "status": status}
             except Exception as exc:
                 db.rollback()

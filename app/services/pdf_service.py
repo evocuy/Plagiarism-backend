@@ -11,6 +11,7 @@ import pymupdf
 from app.services import pdf_storage
 from app.services.cover_title_service import read_cover_title
 from app.services.pdf_limits import PDFLimitExceeded, PDFProcessingLimits
+from app.services.pdf_source_hover import add_source_hover, source_label_layout
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / 'uploads'
 PDF_EXTRACTION_VERSION = 4
@@ -430,20 +431,30 @@ class PDFService:
 
         return sentences_info
 
-    def generate_highlighted_pdf(self, source_pdf_path: str, plagiarized_sentences: list, output_filename: str) -> str:
+    def generate_highlighted_pdf(
+        self, source_pdf_path: str, plagiarized_sentences: list, output_filename: str,
+        *, require_source_hover: bool = False,
+    ) -> str:
         highlight_dir = UPLOAD_DIR / "highlighted"
         local_path = highlight_dir / output_filename
-        if not pdf_storage.minio_enabled():
+        use_minio = pdf_storage.minio_enabled()
+        if not use_minio and not require_source_hover:
             highlight_dir.mkdir(parents=True, exist_ok=True)
             self._write_highlighted_pdf(source_pdf_path, plagiarized_sentences, local_path)
             return str(local_path)
 
-        storage = pdf_storage.get_minio_storage()
-        object_digest = hashlib.sha256(output_filename.encode("utf-8")).hexdigest()
-        reference = storage.reference(f"highlights/{object_digest}.pdf")
         with TemporaryDirectory(prefix="highlight-pdf-") as directory:
             rendered_path = Path(directory) / "highlight.pdf"
-            self._write_highlighted_pdf(source_pdf_path, plagiarized_sentences, rendered_path)
+            hover_count = self._write_highlighted_pdf(source_pdf_path, plagiarized_sentences, rendered_path)
+            if require_source_hover and not hover_count:
+                raise ValueError("PDF lama dipertahankan karena tidak ada sorotan interaktif yang berhasil dibuat.")
+            if not use_minio:
+                pdf_storage.store_local_pdf(rendered_path, local_path)
+                return str(local_path)
+
+            storage = pdf_storage.get_minio_storage()
+            object_digest = hashlib.sha256(output_filename.encode("utf-8")).hexdigest()
+            reference = storage.reference(f"highlights/{object_digest}.pdf")
             size, digest = pdf_storage.file_identity(rendered_path)
             try:
                 storage.upload_verified(reference, rendered_path, size=size, sha256=digest)
@@ -455,7 +466,7 @@ class PDFService:
             pdf_storage.store_local_pdf(rendered_path, local_path)
         return str(local_path)
 
-    def _write_highlighted_pdf(self, source: str, plagiarized_sentences: list, output_path: Path) -> None:
+    def _write_highlighted_pdf(self, source: str, plagiarized_sentences: list, output_path: Path) -> int:
         with self._open_pdf(source) as doc:
             self._read_page_texts(doc)
             layouts = {}
@@ -514,41 +525,39 @@ class PDFService:
                 for rect in rectangles_by_line.values():
                     if self._add_highlight(page, rect, labels) and labels:
                         margin_labels.setdefault(page_target, []).append((rect, labels))
+            hover_count = 0
             for page_number, entries in margin_labels.items():
                 try:
-                    self._write_margin_labels(doc[page_number - 1], entries)
+                    hover_count += self._write_margin_labels(doc[page_number - 1], entries)
                 except (RuntimeError, ValueError):
                     # The annotation already contains the complete source list.
                     logger.warning("Unable to print margin labels on page %d", page_number)
             doc.save(str(output_path))
+            return hover_count
 
     @staticmethod
-    def _write_margin_labels(page, entries) -> None:
-        """Show the sources alongside the line even in viewers without rich notes."""
+    def _write_margin_labels(page, entries) -> int:
+        """Keep a printable label as a fallback for readers without rollover support."""
         bounds = page.rect * page.derotation_matrix
         occupied = [pymupdf.Rect(box) for _, box in page.get_bboxlog()]
+        anchors = [(rect, (rect.tl + rect.br) / 2) for rect, _ in entries]
+        hover_count = 0
         for rect, labels in entries:
-            for count in range(min(3, len(labels)), 0, -1):
-                lines = labels[:count]
-                if count < len(labels):
-                    lines[-1] += f" +{len(labels) - count}"
-                width = max(pymupdf.get_text_length(line, fontsize=6) for line in lines)
-                height = 7.5 * (count - 1)
-                baseline = (rect.y0 + rect.y1 - height) / 2 + 2
-                # Prefer the right margin. A tight right margin must not force
-                # a label on top of the line itself or other page content.
-                for x in (bounds.x1 - width - 5, bounds.x0 + 5):
-                    box = pymupdf.Rect(x - 2, baseline - 7, x + width + 2, baseline + height + 2)
-                    if (not bounds.contains(box) or box.intersects(rect)
-                            or any(box.intersects(b) for b in occupied)):
-                        continue
-                    page.insert_text((x, baseline), "\n".join(lines), fontsize=6,
-                                     lineheight=1.25, color=(0.15, 0.25, 0.4))
-                    occupied.append(box)
-                    break
-                else:
-                    continue
-                break
+            layout = source_label_layout(bounds, rect, labels, occupied, anchors)
+            if layout is None:
+                continue
+            box, lines, size, printable = layout
+            if printable:
+                baseline = (box.y0 + box.y1 - 7.5 * (len(lines) - 1)) / 2 + 2
+                page.insert_text((box.x0 + 3, baseline), "\n".join(lines), fontsize=6,
+                                 lineheight=1.25, color=(0.15, 0.25, 0.4))
+                occupied.append(box)
+            try:
+                add_source_hover(page, rect & bounds, box, lines, size, labels)
+                hover_count += 1
+            except (RuntimeError, ValueError):
+                logger.warning("Unable to add source rollover on page %d", page.number + 1)
+        return hover_count
 
     @staticmethod
     def _set_source_note(page, annot, labels) -> None:

@@ -132,4 +132,18 @@ def test_shared_passage_keeps_both_source_locations_in_api_and_pdf(tmp_path, mon
                 assert page.rect.contains(popup)
                 assert popup.y0 > annotation.rect.y1
                 assert "private-" not in page.get_text()
+                hover, = page.widgets()
+                assert hover.field_type == pymupdf.PDF_WIDGET_TYPE_BUTTON
+                assert hover.field_flags & pymupdf.PDF_FIELD_IS_NO_EXPORT
+                assert set(hover.field_label.splitlines()) == labels
+                assert hover.rect.contains((annotation.rect.tl + annotation.rect.br) / 2)
+                assert pdf.xref_get_key(hover.xref, "A")[0] == "null"
+                assert pdf.xref_get_key(hover.xref, "AA")[0] == "null"
+                normal = pdf.xref_get_key(hover.xref, "AP/N")
+                rollover = pdf.xref_get_key(hover.xref, "AP/R")
+                assert normal[0] == rollover[0] == "xref" and normal != rollover
+                assert pdf.xref_get_key(hover.xref, "MK/RI") == rollover
+                assert b"AL-" not in pdf.xref_stream(int(normal[1].split()[0]))
+                stream = pdf.xref_stream(int(rollover[1].split()[0]))
+                assert all(line.encode() in stream for line in labels)
     engine.dispose()

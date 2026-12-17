@@ -65,6 +65,54 @@ def test_source_labels_never_cover_text_when_both_margins_are_full():
         assert page.get_text() == original
         annotation, = page.annots()
         assert annotation.info["subject"].splitlines() == labels
+        hover, = page.widgets()
+        assert hover.field_label == labels[0]
+
+
+def test_rollovers_do_not_steal_adjacent_highlights_on_dense_pages():
+    labels = [f"AL-{i} | BAB 3 | hlm. {i}" for i in range(1, 4)]
+    entries = [
+        (pymupdf.Rect(115, 90, 210, 105), labels[:1]),
+        (pymupdf.Rect(230, 90, 460, 105), labels[1:]),
+        (pymupdf.Rect(115, 110, 460, 125), labels),
+        (pymupdf.Rect(115, 130, 460, 145), labels[:1]),
+    ]
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        PDFService._write_margin_labels(page, entries)
+        widgets = list(page.widgets())
+        assert len({w.field_name for w in widgets}) == len(entries)
+        for rect, sources in entries:
+            hits = [w for w in widgets if w.rect.intersects(rect)]
+            assert len(hits) == 1
+            assert hits[0].field_label.splitlines() == sources
+
+
+def test_full_width_source_card_stays_outside_the_highlight_and_inside_the_page():
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=380, height=250)
+        entries = [
+            (pymupdf.Rect(8, 0, 370, 13), ["AL-1 | BAB 3 | hlm. 43"]),
+            (pymupdf.Rect(8, 235, 370, 250), ["AL-2 | BAB 3 | hlm. 64"]),
+        ]
+        PDFService._write_margin_labels(page, entries)
+        first, last = page.widgets()
+        assert page.rect.contains(first.rect) and first.rect.y1 > entries[0][0].y1
+        assert page.rect.contains(last.rect) and last.rect.y0 < entries[1][0].y0
+        assert not page.get_text().strip()
+
+
+def test_narrow_margins_on_single_spaced_lines_still_show_both_sources():
+    sources = ["AL-1120 | BAB 3 | hlm. 43", "AL-1001 | BAB 3 | hlm. 64"]
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=595, height=842)
+        entries = [(pymupdf.Rect(70, y, 525, y + 14), sources) for y in (100, 115, 130)]
+        assert PDFService._write_margin_labels(page, entries) == 3
+        for hover, (rect, _) in zip(page.widgets(), entries, strict=True):
+            assert hover.rect.contains(rect)
+            assert not any(hover.rect.intersects(other) for other, _ in entries if rect is not other)
+            active = int(doc.xref_get_key(hover.xref, "AP/R")[1].split()[0])
+            assert all(s.encode() in doc.xref_stream(active) for s in sources)
 
 
 def test_identical_structural_headings_do_not_create_similarity_or_highlights(tmp_path, monkeypatch):

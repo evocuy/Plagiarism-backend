@@ -864,8 +864,8 @@ class RepositoryCheckService:
             "reason": reason,
         }
 
-    def repair_highlighted_pdf(self, check_id: int, db: Session) -> str:
-        """Regenerate a missing artifact from an existing completed check."""
+    def repair_highlighted_pdf(self, check_id: int, db: Session, *, refresh_existing: bool = False) -> str:
+        """Render stored matches again, skipping available reports unless explicitly requested."""
         check = (
             db.query(PlagiarismCheck)
             .join(Document, Document.id == PlagiarismCheck.document_id)
@@ -883,7 +883,7 @@ class RepositoryCheckService:
             available = pdf_storage.get_minio_storage().exists(reference)
         else:
             available = pdf_storage.pdf_available(reference)
-        if available:
+        if available and not refresh_existing:
             return "already_available"
 
         stored_matches = (
@@ -909,11 +909,15 @@ class RepositoryCheckService:
             "source_chapter": match.source_chapter,
             "source_page": match.source_page_number,
         } for match in stored_matches)
+        visual_matches = self._deduplicate_visual_highlight_matches(matches)
+        if available and not any(match["source_labels"] for match in visual_matches):
+            return "no_source_matches"
         self._generate_highlighted_pdf(
             check_record=check,
             target_doc=check.document,
-            plagiarized_sentences=self._deduplicate_visual_highlight_matches(matches),
+            plagiarized_sentences=visual_matches,
             db=db,
+            require_source_hover=available,
         )
         return "repaired"
 
@@ -924,6 +928,7 @@ class RepositoryCheckService:
         target_doc: Document,
         plagiarized_sentences: Iterable[Dict[str, Any]],
         db: Session,
+        require_source_hover: bool = False,
     ) -> str:
         # A detached attempt must never overwrite a later attempt's PDF.
         attempt = f"_attempt_{check_record.attempt_count}" if check_record.attempt_count else ""
@@ -932,6 +937,7 @@ class RepositoryCheckService:
             source_pdf_path=target_doc.file_path,
             plagiarized_sentences=plagiarized_sentences,
             output_filename=output_filename,
+            require_source_hover=require_source_hover,
         )
         check_record.highlighted_file_path = highlighted_file
         check_record.updated_at = utc_now()

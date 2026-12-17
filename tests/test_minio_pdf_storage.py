@@ -190,6 +190,25 @@ def test_repair_preserves_matches_and_restores_download(highlight_context, tmp_p
         assert pdf[0].first_annot is not None
     assert get_pdf(context, "highlighted-pdf", user=context.outsider)[0] == 403
     assert service.repair_highlighted_pdf(check.id, context.db) == "already_available"
+    # Mimic an older, still available report. The normal repair path skips
+    # existing objects. Refreshing only the PDF must leave the assessment intact.
+    key = storage.bucket, storage.object_key(check.highlighted_file_path)
+    storage.client.files[key] = source.read_bytes()
+    assert service.repair_highlighted_pdf(check.id, context.db) == "already_available"
+    assert storage.client.files[key] == source.read_bytes()
+    assert service.repair_highlighted_pdf(check.id, context.db, refresh_existing=True) == "repaired"
+    assert check.completed_at == completed_at and check.overall_similarity == 0.2
+    assert len(check.similarity_results[0].matches) == 1
+    with pymupdf.open(stream=storage.client.files[key], filetype="pdf") as pdf:
+        assert pdf[0].first_widget is not None
+
+    # A stale text range must never replace a working report with a blank one.
+    before = storage.client.files[key]
+    check.similarity_results[0].matches[0].page_number = 300
+    context.db.flush()
+    with pytest.raises(ValueError, match="tidak ada sorotan interaktif"):
+        service.repair_highlighted_pdf(check.id, context.db, refresh_existing=True)
+    assert storage.client.files[key] == before
 
 
 @pytest.mark.parametrize(("storage_failure", "queue_fails"), [
