@@ -10,6 +10,18 @@ from app.services.embedding_service import EmbeddingService
 from app.services.error_service import EMBEDDING_ERROR, report_error
 
 
+def embedding_storage_available(connection) -> bool:
+    """Check the active PostgreSQL schema before staging chunks or calling the model."""
+    return bool(connection.execute(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid = 'document_chunks'::regclass
+              AND attname = 'embedding' AND NOT attisdropped
+              AND format_type(atttypid, atttypmod) LIKE 'vector%'
+        )
+    """)).scalar())
+
+
 class DocumentEmbeddingService:
     def __init__(
         self,

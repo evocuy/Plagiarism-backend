@@ -19,6 +19,7 @@ from app.routes.documents import _reject_duplicate_repository_upload
 from app.services.error_service import CodedHTTPError
 from app.services.repository_import_files import ImportInputError
 from app.services.repository_import_service import repository_import_lock
+from app.services.repository_check_service import RepositoryCheckService
 from test_repository_import import make_pdf
 
 
@@ -89,7 +90,8 @@ def test_checksum_migration_is_nullable_indexed_and_preserves_history(postgres, 
     with postgres.begin() as conn:
         conn.execute(text("ALTER TABLE documents DROP COLUMN content_sha256"))
         conn.execute(text("ALTER TABLE documents DROP COLUMN cover_title, DROP COLUMN cover_title_status"))
-        conn.execute(text("ALTER TABLE plagiarism_checks DROP COLUMN title_similarity, DROP COLUMN score_explanation"))
+        conn.execute(text("ALTER TABLE plagiarism_checks DROP COLUMN title_similarity, "
+                          "DROP COLUMN score_explanation, DROP COLUMN report_statistics"))
         conn.execute(text("ALTER TABLE similarity_matches DROP COLUMN source_code, "
                           "DROP COLUMN source_chapter, DROP COLUMN source_page_number"))
     monkeypatch.setattr(migrations, "engine", postgres)
@@ -105,9 +107,39 @@ def test_checksum_migration_is_nullable_indexed_and_preserves_history(postgres, 
         assert db.get(Document, identifier).cover_title is None
         assert db.get(PlagiarismCheck, check_id).title_similarity is None
         assert db.get(PlagiarismCheck, check_id).score_explanation is None
+        assert db.get(PlagiarismCheck, check_id).report_statistics is None
         assert db.get(Document, identifier).content_sha256 is None
         assert db.get(Document, identifier).title == "Historical PDF"
         assert db.get(PlagiarismCheck, check_id).overall_similarity == .42
+
+
+def test_shortlist_from_upgraded_postgres_jsonb_column(postgres, monkeypatch):
+    with postgres.begin() as conn:
+        conn.execute(text("ALTER TABLE plagiarism_checks DROP COLUMN report_statistics"))
+    monkeypatch.setattr(migrations, "engine", postgres)
+    migrations.ensure_runtime_columns()
+    with sessionmaker(bind=postgres)() as db:
+        owner = User(identifier="repeat-test", password="unused", role="mahasiswa")
+        db.add(owner)
+        db.flush()
+        first, target = [
+            Document(title="test", file_path=f"{i}.pdf", content_sha256="a" * 64, user_id=owner.id)
+            for i in (1, 2)
+        ]
+        source = Document(title="source", file_path="ref.pdf", source_origin="alumni", repository_status="published")
+        db.add_all([target, first, source])
+        db.flush()
+        earlier = PlagiarismCheck(document_id=first.id, user_id=owner.id, overall_similarity=.42, status="completed",
+                                  report_statistics={"selection": {"key": "example", "ids": [source.id]}})
+        current = PlagiarismCheck(document_id=target.id, user_id=owner.id, overall_similarity=0, status="processing")
+        db.add_all([earlier, current])
+        db.commit()
+        lookup = RepositoryCheckService._previous_candidates
+        assert lookup(db, current, target, [source], "example") == [source]
+        assert lookup(db, current, target, [source], "changed") is None
+        first.deleted_at = first.created_at
+        db.commit()
+        assert lookup(db, current, target, [source], "example") is None
 
 
 @pytest.mark.parametrize("recoverable_error", [False, True])

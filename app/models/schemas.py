@@ -182,6 +182,7 @@ class PlagiarismCheck(Base):
     overall_similarity = Column(Float, nullable=False)
     title_similarity = Column(JSON, nullable=True)
     score_explanation = Column(JSON, nullable=True)
+    report_statistics = Column(JSON, nullable=True)
     status = Column(String, default="completed")
     progress = Column(Integer, nullable=False, default=0)
     processing_stage = Column(String(64), nullable=True)

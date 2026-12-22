@@ -90,8 +90,9 @@ def execute(args) -> int:
         return preview(files, max_bytes)
 
     # Lazy imports keep --help/--dry-run independent of database configuration.
-    from sqlalchemy import inspect, text
+    from sqlalchemy import inspect
     from app.database.session import SessionLocal, engine
+    from app.services.document_embedding_service import embedding_storage_available
     from app.services.repository_import_service import RepositoryImportService
 
     if engine.dialect.name != "postgresql":
@@ -100,14 +101,7 @@ def execute(args) -> int:
         raise ImportInputError("schema_not_ready", "Jalankan/restart backend versi ini untuk migrasi sebelum melakukan impor.")
     if args.with_embeddings:
         with engine.connect() as connection:
-            ready = connection.execute(text("""
-                SELECT EXISTS (
-                    SELECT 1 FROM pg_attribute
-                    WHERE attrelid = 'document_chunks'::regclass
-                      AND attname = 'embedding' AND NOT attisdropped
-                      AND format_type(atttypid, atttypmod) LIKE 'vector%'
-                )
-            """)).scalar()
+            ready = embedding_storage_available(connection)
         if not ready:
             raise ImportInputError("embedding_storage_unavailable", "Kolom embedding pgvector belum tersedia. Siapkan database/migrasi backend sebelum menghubungi layanan embedding.")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

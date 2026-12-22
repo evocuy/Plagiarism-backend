@@ -14,8 +14,17 @@ from app.services.pdf_limits import PDFLimitExceeded, PDFProcessingLimits
 from app.services.pdf_source_hover import add_source_hover, source_label_layout
 
 UPLOAD_DIR = Path(__file__).resolve().parent.parent.parent / 'uploads'
-PDF_EXTRACTION_VERSION = 4
+PDF_EXTRACTION_VERSION = 5
 logger = logging.getLogger(__name__)
+
+CLOSING_HEADING = re.compile(
+    r"(?:DAFTAR (?:PUSTAKA|REFERENSI|LITERATUR|RUJUKAN|ACUAN|RIWAYAT HIDUP)"
+    r"|PUSTAKA ACUAN|REFERENSI|REFERENCES|BIBLIOGRAPHY"
+    r"|(?:LAMPIRAN|APPENDIX)(?: (?:\d+|[A-Z]|[IVX]+)(?:\s*[:\-]\s*.+)?)?"
+    r"|APPENDICES)\s*[:.]?",
+    re.IGNORECASE,
+)
+
 
 class PDFService:
     # Only whole structural lines are ignored. These words inside ordinary
@@ -46,7 +55,8 @@ class PDFService:
             return not title or title.rstrip(":") in cls._COMMON_HEADINGS
         # A short numbered title without sentence-ending punctuation is the
         # conventional subsection format. Do not strip numbered body sentences.
-        subsection = re.fullmatch(r"\d+(?:\.\d+)+\.?\s+(.+)", normalized)
+        # A thousands separator in "187.100 jiwa ..." is not a subsection.
+        subsection = re.fullmatch(r"\d{1,2}(?:\.\d{1,2})+\.?\s+(.+)", normalized)
         if subsection:
             title = subsection.group(1)
             return len(title.split()) <= 12 and len(title) <= 120 and not re.search(r"[.!?;]$", title)
@@ -212,13 +222,15 @@ class PDFService:
                 start_page = page_idx
                 break
 
-        # Pola penutup: Daftar Pustaka / Lampiran
-        closing_pattern = re.compile(
-            r'^\s*(?:DAFTAR\s+PUSTAKA|DAFTAR\s+REFERENSI|DAFTAR\s+LITERATUR|BIBLIOGRAPHY|LAMPIRAN)\b',
-            re.IGNORECASE | re.MULTILINE
+        # A reference to an appendix in the body must never discard a later
+        # required chapter. Keep the page containing that chapter as well.
+        last_heading = ("III", "3") if is_sempro else ("V", "5")
+        last_page = next(
+            (i for i in range(start_page, total_pages)
+             if page_texts[i] and self._is_chapter_heading(page_texts[i], *last_heading)),
+            start_page,
         )
-
-        for page_idx in range(start_page, total_pages):
+        for page_idx in range(last_page + 1, total_pages):
             page_text = page_texts[page_idx]
             if not page_text:
                 continue
@@ -228,20 +240,16 @@ class PDFService:
 
             # Jika proposal/sempro, berhenti ketika memasuki BAB 4
             if is_sempro and self._is_chapter_heading(page_text, 'IV', '4'):
-                if page_idx > start_page:
-                    end_page = page_idx - 1
-                else:
-                    end_page = page_idx
+                end_page = page_idx - 1
                 break
 
-            # Berhenti jika mencapai Daftar Pustaka / Lampiran (dan bukan di halaman rangkuman sistematika)
-            lines = [l.strip() for l in page_text.split('\n') if l.strip()]
-            bab_count = sum(1 for l in lines if re.match(r'^BAB\s+[IVX0-9]+', l, re.IGNORECASE))
-            if bab_count <= 1 and closing_pattern.search(page_text):
-                if page_idx > start_page:
-                    end_page = page_idx - 1
-                else:
-                    end_page = page_idx
+            lines = [" ".join(line.split()) for line in page_text.splitlines() if line.strip()]
+            if lines and re.fullmatch(r"\d+|[ivxlcdm]+", lines[0], re.I):
+                lines.pop(0)
+            if len(lines) > 1 and lines[0].casefold() == "daftar":
+                lines[0] += " " + lines[1]
+            if lines and CLOSING_HEADING.fullmatch(lines[0]):
+                end_page = page_idx - 1
                 break
 
         return (start_page, end_page)
@@ -433,19 +441,19 @@ class PDFService:
 
     def generate_highlighted_pdf(
         self, source_pdf_path: str, plagiarized_sentences: list, output_filename: str,
-        *, require_source_hover: bool = False,
+        *, require_source_hover: bool = False, render_stats: dict | None = None,
     ) -> str:
         highlight_dir = UPLOAD_DIR / "highlighted"
         local_path = highlight_dir / output_filename
         use_minio = pdf_storage.minio_enabled()
         if not use_minio and not require_source_hover:
             highlight_dir.mkdir(parents=True, exist_ok=True)
-            self._write_highlighted_pdf(source_pdf_path, plagiarized_sentences, local_path)
+            self._write_highlighted_pdf(source_pdf_path, plagiarized_sentences, local_path, render_stats)
             return str(local_path)
 
         with TemporaryDirectory(prefix="highlight-pdf-") as directory:
             rendered_path = Path(directory) / "highlight.pdf"
-            hover_count = self._write_highlighted_pdf(source_pdf_path, plagiarized_sentences, rendered_path)
+            hover_count = self._write_highlighted_pdf(source_pdf_path, plagiarized_sentences, rendered_path, render_stats)
             if require_source_hover and not hover_count:
                 raise ValueError("PDF lama dipertahankan karena tidak ada sorotan interaktif yang berhasil dibuat.")
             if not use_minio:
@@ -466,13 +474,17 @@ class PDFService:
             pdf_storage.store_local_pdf(rendered_path, local_path)
         return str(local_path)
 
-    def _write_highlighted_pdf(self, source: str, plagiarized_sentences: list, output_path: Path) -> int:
+    def _write_highlighted_pdf(
+        self, source: str, plagiarized_sentences: list, output_path: Path, render_stats: dict | None = None,
+    ) -> int:
         with self._open_pdf(source) as doc:
             self._read_page_texts(doc)
             layouts = {}
             margin_labels = {}
             body_chars = 0
             highlighted_ranges = set()
+            rendered_words = {}
+            rendered_matches = 0
             for item in plagiarized_sentences:
                 sentence = item.get('sentence', '').strip()
                 page_target = item.get('page')
@@ -506,6 +518,7 @@ class PDFService:
                     continue
                 highlighted_ranges.add(key)
                 rectangles_by_line = {}
+                word_offsets = {}
                 for word in words:
                     if word['start'] < end and start < word['end']:
                         # Word rectangles include punctuation (e.g. akademik.),
@@ -517,14 +530,23 @@ class PDFService:
                         if re.search(r'\w', prefix + suffix):
                             continue
                         line = word['line']
+                        word_offsets.setdefault(line, []).append(word['start'])
                         if line in rectangles_by_line:
                             rectangles_by_line[line] |= word['rect']
                         else:
                             rectangles_by_line[line] = pymupdf.Rect(word['rect'])
                 labels = item.get("source_labels") or []
-                for rect in rectangles_by_line.values():
-                    if self._add_highlight(page, rect, labels) and labels:
+                rendered = False
+                for line, rect in rectangles_by_line.items():
+                    if not self._add_highlight(page, rect, labels):
+                        continue
+                    rendered = True
+                    # A word can be shared by several differently sized matches.
+                    # Count the original PDF word only after its annotation exists.
+                    rendered_words.setdefault(page_target, set()).update(word_offsets[line])
+                    if labels:
                         margin_labels.setdefault(page_target, []).append((rect, labels))
+                rendered_matches += int(rendered)
             hover_count = 0
             for page_number, entries in margin_labels.items():
                 try:
@@ -533,6 +555,14 @@ class PDFService:
                     # The annotation already contains the complete source list.
                     logger.warning("Unable to print margin labels on page %d", page_number)
             doc.save(str(output_path))
+            if render_stats is not None:
+                render_stats.update(
+                    highlighted_word_count=sum(map(len, rendered_words.values())),
+                    highlighted_match_count=rendered_matches,
+                    highlighted_page_numbers=sorted(rendered_words),
+                    highlighted_page_count=len(rendered_words),
+                    highlighted_word_count_basis="rendered_pdf_words",
+                )
             return hover_count
 
     @staticmethod

@@ -13,6 +13,18 @@ def _make_session():
     return SessionLocal()
 
 
+def test_historical_partial_overlaps_keep_source_totals_separate_from_pdf_estimate():
+    matches = [
+        {"page": 1, "sentence": "satu dua tiga", "page_start_position": 0, "source_document_id": 1},
+        {"page": 1, "sentence": "dua tiga empat", "page_start_position": 5, "source_document_id": 2},
+        {"page": 2, "sentence": "satu dua tiga", "page_start_position": 0, "source_document_id": 1},
+    ]
+    summary = SimilarityResultService().summarize_highlight_matches(matches)
+    assert summary["detected_word_count"] == 9
+    assert summary["highlighted_word_count"] == 7
+    assert summary["highlighted_word_count_basis"] == "estimated_from_matches"
+
+
 def test_create_result_and_matches_persists_similarity_detail():
     db = _make_session()
     target = Document(title="target.pdf", document_type="skripsi", file_path="target.pdf")

@@ -44,17 +44,21 @@ class SimilarityResultService:
             return None
         return page_number if page_number > 0 else None
 
-    def summarize_highlight_matches(self, matches: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    def summarize_highlight_matches(
+        self, matches: Iterable[Dict[str, Any]], rendered: Optional[dict] = None,
+    ) -> Dict[str, Any]:
         """Build API-ready counts for the text that was detected and highlighted.
 
         A target segment can match more than one repository document.  The
-        detected counts retain every source match, while highlighted counts
-        de-duplicate that target segment because it is only highlighted once
-        in the generated PDF.
+        detected counts retain every source match. Prefer actual, successfully
+        rendered PDF words. Older reports can only estimate their visual count
+        from stored offsets, without reading the PDF on a GET request.
         """
         match_list = list(matches or [])
         detected_word_count = 0
         visual_matches = {}
+        word_positions = set()
+        unpositioned_words = 0
         sources = {}
 
         for match in match_list:
@@ -71,13 +75,17 @@ class SimilarityResultService:
                 match.get("page_start_position"),
                 match.get("page_end_position"),
             )
-            visual_matches.setdefault(
-                visual_key,
-                {
-                    "word_count": submitted_word_count,
-                    "page_number": page_number,
-                },
-            )
+            if visual_key not in visual_matches:
+                visual_matches[visual_key] = {"page_number": page_number}
+                if not rendered:
+                    start = match.get("page_start_position")
+                    if page_number and type(start) is int and start >= 0:
+                        word_positions.update(
+                            (page_number, start + token.start(), start + token.end())
+                            for token in re.finditer(r"\b[\w'-]+\b", submitted_text)
+                        )
+                    else:
+                        unpositioned_words += submitted_word_count
 
             source_document_id = match.get("source_document_id")
             source_title = str(match.get("matched_source") or "Dokumen sumber tidak diketahui")
@@ -126,12 +134,12 @@ class SimilarityResultService:
             "detected_match_count": len(match_list),
             "detected_word_count": detected_word_count,
             "highlighted_match_count": len(visual_matches),
-            "highlighted_word_count": sum(
-                visual_match["word_count"] for visual_match in visual_matches.values()
-            ),
+            "highlighted_word_count": len(word_positions) + unpositioned_words,
+            "highlighted_word_count_basis": "estimated_from_matches",
             "highlighted_page_numbers": highlighted_page_numbers,
             "highlighted_page_count": len(highlighted_page_numbers),
             "source_documents": source_documents,
+            **(rendered or {}),
         }
 
     def create_result(

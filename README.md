@@ -203,17 +203,44 @@ teks identik setelah normalisasi ringan; segmen frasa identik dapat ditandai
 di bawah skor kalimat itu. Angka tersebut adalah aturan teknis saat ini,
 bukan ambang resmi kampus. Menambah kata minimum perlu pengujian akurasi.
 
-Kolom posisi halaman ditambahkan oleh migrasi runtime saat startup API.
-Cache teks/kalimat lama diperbarui otomatis ketika dipakai untuk pemeriksaan
-baru; embedding lama tidak dipakai untuk memilih kandidat sampai cache korpus
-sesuai versi ekstraksi. Pemeriksaan pertama pada repositori lama dapat lebih
-lama karena pembaruan cache. Hasil dan PDF pemeriksaan terdahulu tetap menjadi
-riwayat; jalankan pemeriksaan baru untuk mendapatkan hasil dengan aturan ini.
+Ekstraksi versi 5 mengenali bagian akhir dokumen dari judul tersendiri
+di awal halaman setelah BAB terakhir yang diwajibkan. Rujukan ke lampiran
+di dalam paragraf tetap diperiksa. Bilangan ribuan seperti `187.100 jiwa`
+tetap masuk teks isi. Vektor pembanding versi 3 dan 4 masih dapat dipakai
+untuk pencarian awal selama transisi. Teks dan kalimat sumber terpilih
+diperbarui saat digunakan. [Perbarui indeks sumber yang terdampak](deployment/REPOSITORY_IMPORT.md#perbarui-indeks-dokumen-terpilih)
+sebelum menguji hasil baru. Riwayat, skor tersimpan, dan PDF lama tetap ada.
 
 Frontend tetap dapat memakai endpoint hasil dan PDF yang sama. Respons detail
 kecocokan menambahkan `page_start_position` dan `page_end_position`, yaitu offset
 karakter pada teks halaman yang sudah disaring. Field `start_position` dan
 `end_position` tetap relatif terhadap kalimat asal.
+
+## Hitungan pada detail pemeriksaan
+
+Startup API menambah kolom opsional `plagiarism_checks.report_statistics`.
+Gunakan field berikut dari `GET /api/plagiarism/check/{id}/matches`.
+
+| Tampilan | Field | Arti |
+| --- | --- | --- |
+| Kata naskah | `submission_summary.word_count` | Jumlah kelompok karakter yang dipisahkan spasi di teks isi setelah penyaringan judul struktur. |
+| Potongan kalimat | `submission_summary.sentence_count` | Jumlah potongan isi yang lolos pemrosesan. Potongan dibatasi halaman, minimal 3 kata dan 20 karakter, serta masih berisi teks setelah pembersihan. |
+| Kata tersorot | `highlight_summary.highlighted_word_count` | Kata pada posisi dan halaman unik yang berhasil diberi sorotan. Angka dengan tanda baca dalam satu kata PDF terhitung satu kali. |
+| Dasar hitung | `highlight_summary.highlighted_word_count_basis` | `rendered_pdf_words` untuk sorotan yang terukur di PDF, `estimated_from_matches` untuk perkiraan dari rentang teks. |
+| Kecocokan semua sumber | `total_plagiarized_sentences`, `highlight_summary.detected_word_count` | Satu rentang teks dapat cocok dengan banyak sumber. Tiap sumber menyumbang kecocokan tersendiri. |
+
+Pada riwayat lama, `submission_summary` dapat bernilai `null`. Tampilkan
+“Belum tersedia” dan beri label “Perkiraan” bila dasar hitung berupa
+`estimated_from_matches`. Hindari memakai total per sumber sebagai jumlah
+kata atau kalimat di unggahan. Jika judul unggahan atau semua judul sumber
+tidak terbaca, tampilkan `title_similarity.message` bila tersedia.
+
+Untuk unggahan identik milik akun yang sama, backend dapat memakai kembali
+daftar ID kandidat dari pemeriksaan selesai yang unggahannya masih aktif.
+Syaratnya meliputi checksum lengkap, jenis dokumen, himpunan dan checksum
+sumber yang memenuhi syarat, versi ekstraksi, batas kandidat dan pengaturan
+pencarian yang sama. Peringkat dengan skor seri memakai ID sumber terkecil
+lebih dulu. Skor, kecocokan, dan PDF dihitung ulang setiap pemeriksaan.
 
 ## Skor isi dan kalibrasi BE-6
 

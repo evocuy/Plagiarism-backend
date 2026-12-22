@@ -93,6 +93,62 @@ def _make_service(text_service):
     )
 
 
+def test_repeat_upload_reuses_only_eligible_shortlist_for_same_owner(monkeypatch):
+    with _make_session() as db:
+        service = _make_service(FakeTextService())
+        ranking = service.repository_candidate_service
+        original = ranking.find_candidates
+        calls = []
+
+        def varying_search(**kwargs):
+            sources = kwargs["repository_documents"]
+            if len(sources) > kwargs["top_k"]:
+                calls.append(len(sources))
+                # Simulate approximate retrieval changing on each call.
+                start = len(calls) % 2
+                kwargs["repository_documents"] = sources[start:start + kwargs["top_k"]][::-1]
+            result = original(**kwargs)
+            result["total_repository_documents"] = len(sources)
+            return result
+
+        monkeypatch.setattr(ranking, "find_candidates", varying_search)
+        owners = [User(identifier=name, role="mahasiswa", password="unused") for name in ("first", "second")]
+        sources = [Document(title=f"source-{i}", file_path=f"source-{i}.pdf", document_type="proposal",
+                            repository_status="published", source_origin="alumni", content_sha256=str(i) * 64)
+                   for i in range(1, 5)]
+        db.add_all(owners + sources)
+        db.commit()
+
+        def run(owner, checksum="a", limit=2):
+            target = Document(title="upload", file_path="upload.pdf", user_id=owner.id,
+                              content_sha256=checksum * 64, document_type="proposal")
+            db.add(target)
+            db.commit()
+            return service.run_repository_check(
+                document_id=target.id, db=db, candidate_limit=limit, auto_index_embeddings=False,
+            )
+
+        first = run(owners[0])
+        second = run(owners[0])
+        assert calls == [4]
+        assert second["candidate_strategy"] == "reused_candidates"
+        assert second["total_repository_available"] == 4
+        assert first["check_id"] != second["check_id"]
+        assert first["matches"] == second["matches"]
+        assert [item["repository_document_id"] for item in first["matches"]] == [s.id for s in sources[1:3]]
+        detail = get_check_matches(second["check_id"], current_user=owners[0], db=db)
+        assert detail["submission_summary"]["sentence_count"] == 1
+        assert "selection" not in detail and "report_statistics" not in detail
+        assert run(owners[1])["matches"] != first["matches"]
+        run(owners[0], checksum="b")
+        run(owners[0], limit=1)
+        sources[1].deleted_at = utc_now()
+        db.commit()
+        after_delete = run(owners[0])
+        assert calls == [4, 4, 4, 4, 3]
+        assert sources[1].id not in {m["repository_document_id"] for m in after_delete["matches"]}
+
+
 def _create_pending_check(db):
     document = Document(
         title="proposal.pdf",

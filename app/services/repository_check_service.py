@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
@@ -23,7 +25,7 @@ from app.services import pdf_storage
 from app.services.document_chunk_service import DocumentChunkService
 from app.services.document_embedding_service import DocumentEmbeddingService
 from app.services.document_text_service import DocumentTextService
-from app.services.pdf_service import PDFService
+from app.services.pdf_service import PDFService, PDF_EXTRACTION_VERSION
 from app.services.repository_candidate_service import RepositoryCandidateService
 from app.services.similarity_result_service import SimilarityResultService, source_code, source_label
 from app.services.similarity_service import SimilarityService
@@ -33,6 +35,17 @@ from app.services.error_service import CHECK_ERROR, EMBEDDING_ERROR, TEXT_ERROR,
 
 
 ProgressReporter = Callable[[int, str, str], None]
+
+
+def _submission_statistics(extracted, chunks):
+    """Measure the checked body exactly once, independent of matched sources."""
+    return {
+        "submission": {
+            "sentence_count": len(chunks),
+            "word_count": len((extracted.get("full_text") or "").split()),
+            "extraction_version": PDF_EXTRACTION_VERSION,
+        }
+    }
 
 
 class RepositoryCheckService:
@@ -133,6 +146,7 @@ class RepositoryCheckService:
                 report_progress,
             )
             target_chunks = self.document_chunk_service.get_or_build_sentence_chunks(target_doc, db)
+            check_record.report_statistics = _submission_statistics(target_data, target_chunks)
 
             repo_query = db.query(Document).filter(
                 Document.id != document_id,
@@ -159,6 +173,10 @@ class RepositoryCheckService:
                 repo_docs.append(document)
 
             check_record.title_similarity = compare_titles(target_doc, repo_docs)
+            selection_key = self._selection_key(
+                target_doc, repo_docs, candidate_limit, auto_index_embeddings, auto_index_repository_limit,
+            )
+            previous = self._previous_candidates(db, check_record, target_doc, repo_docs, selection_key)
             self._set_progress(
                 check_record,
                 db,
@@ -172,7 +190,7 @@ class RepositoryCheckService:
             # and the per-sentence pgvector queries in that common small-repo
             # case; the final TF-IDF score and exact-match detail still run for
             # every repository document.
-            candidate_ranking_needed = len(repo_docs) > candidate_limit
+            candidate_ranking_needed = len(repo_docs) > candidate_limit and not previous
             embedding_auto_index = (
                 self._auto_index_embeddings_for_check(
                     target_doc=target_doc,
@@ -194,7 +212,9 @@ class RepositoryCheckService:
                     enabled=auto_index_embeddings,
                     repository_limit=auto_index_repository_limit,
                     reason=(
-                        "skipped_candidate_limit_covers_repository"
+                        "reused_candidates"
+                        if previous
+                        else "skipped_candidate_limit_covers_repository"
                         if repo_docs and candidate_ranking_needed is False and auto_index_embeddings
                         else "disabled_by_request"
                         if not auto_index_embeddings
@@ -232,6 +252,7 @@ class RepositoryCheckService:
                 return {
                     "check_id": check_record.id,
                     "target_document": target_doc.title,
+                    "submission_summary": check_record.report_statistics["submission"],
                     "title_similarity": check_record.title_similarity,
                     "highest_similarity_percentage": None,
                     "comparison_status": "no_comparison_sources",
@@ -250,7 +271,9 @@ class RepositoryCheckService:
                     "target_chapters": [],
                     "matches": [],
                     "total_plagiarized_sentences": 0,
-                    "highlight_summary": self.similarity_result_service.summarize_highlight_matches([]),
+                    "highlight_summary": self.similarity_result_service.summarize_highlight_matches(
+                        [], rendered=check_record.report_statistics.get("rendered"),
+                    ),
                     "message": "Dokumen berhasil disimpan. Belum ada dokumen lain di repositori kampus untuk dibandingkan.",
                     "highlighted_pdf_available": pdf_storage.pdf_available(highlighted_file),
                     "chapter_validation": target_data.get("chapter_validation"),
@@ -266,18 +289,30 @@ class RepositoryCheckService:
             )
             candidate_result = self.repository_candidate_service.find_candidates(
                 target_document=target_doc,
-                repository_documents=repo_docs,
+                repository_documents=previous or repo_docs,
                 db=db,
                 top_k=candidate_limit,
             )
             candidate_docs = [candidate["document"] for candidate in candidate_result["candidates"]]
+            if previous:
+                candidate_result.update(
+                    total_repository_documents=len(repo_docs),
+                    candidate_strategy="reused_candidates",
+                    candidate_strategy_reason="same_upload_and_repository",
+                    semantic_fallback_reason=None,
+                )
+            if selection_key and candidate_docs:
+                check_record.report_statistics = {
+                    **check_record.report_statistics,
+                    "selection": {"key": selection_key, "ids": [doc.id for doc in candidate_docs]},
+                }
             repo_sentences_all = candidate_result["reference_corpus"]
 
             results = []
             max_score = 0.0
             best_evidence = None
             total_candidates = len(candidate_docs)
-            for index, repo_doc in enumerate(candidate_docs, start=1):
+            for index, repo_doc in enumerate(sorted(candidate_docs, key=lambda doc: doc.id), start=1):
                 progress = 60 + int(18 * index / max(total_candidates, 1))
                 self._set_progress(
                     check_record,
@@ -310,7 +345,7 @@ class RepositoryCheckService:
 
             if not results:
                 raise RuntimeError("Tidak ada sumber yang berhasil dibandingkan.")
-            results.sort(key=lambda item: item["similarity_score"], reverse=True)
+            results.sort(key=lambda item: (-item["similarity_score"], item["repository_document_id"]))
             check_record.overall_similarity = max_score
             check_record.score_explanation = {
                 **best_evidence,
@@ -414,9 +449,11 @@ class RepositoryCheckService:
                 )
 
             self._complete_check(check_record, db, report_progress)
+            highlight_summary.update((check_record.report_statistics or {}).get("rendered", {}))
             return {
                 "check_id": check_record.id,
                 "target_document": target_doc.title,
+                "submission_summary": check_record.report_statistics["submission"],
                 "title_similarity": check_record.title_similarity,
                 "score_explanation": check_record.score_explanation,
                 "highest_similarity_percentage": f"{round(max_score * 100, 2)}%",
@@ -566,6 +603,7 @@ class RepositoryCheckService:
                 report_progress,
             )
             target_chunks = self.document_chunk_service.get_or_build_sentence_chunks(target_doc, db)
+            check_record.report_statistics = _submission_statistics(target_data, target_chunks)
             reference_chunks = self.document_chunk_service.get_or_build_sentence_chunks(reference_doc, db)
             lexical_matches = self.similarity_service.find_sentence_matches(
                 target_sentences=target_chunks,
@@ -610,9 +648,11 @@ class RepositoryCheckService:
                 )
 
             self._complete_check(check_record, db, report_progress)
+            highlight_summary.update((check_record.report_statistics or {}).get("rendered", {}))
             return {
                 "check_id": check_record.id,
                 "target_document": target_doc.title,
+                "submission_summary": check_record.report_statistics["submission"],
                 "reference_document": reference_doc.title,
                 "similarity_score": round(score, 4),
                 "similarity_percentage": f"{round(score * 100, 2)}%",
@@ -652,6 +692,7 @@ class RepositoryCheckService:
         check_record.comparison_status = "available"
         check_record.title_similarity = None
         check_record.score_explanation = None
+        check_record.report_statistics = None
         check_record.progress = 0
         check_record.processing_stage = "queued"
         check_record.processing_message = "Pengecekan sedang menunggu untuk diproses."
@@ -729,6 +770,52 @@ class RepositoryCheckService:
             db.commit()
         except Exception as persist_error:
             report_error(persist_error, CHECK_ERROR, operation="persist_failed_check")
+
+    def _selection_key(self, target, sources, limit, auto_index, index_limit):
+        """Version the shortlist by the exact input files and search configuration."""
+        if (len(sources) <= limit or target.user_id is None or not target.content_sha256
+                or any(not doc.content_sha256 for doc in sources)):
+            return None
+        ranking = self.repository_candidate_service
+        embeddings = self.document_embedding_service.embedding_service
+        inputs = (
+            PDF_EXTRACTION_VERSION, target.content_sha256, target.document_type, limit, auto_index, index_limit,
+            embeddings.model, embeddings.is_configured(),
+            getattr(ranking, "hnsw_ef_search", None), getattr(ranking, "semantic_min_coverage", None),
+            getattr(ranking, "semantic_matches_per_chunk", None),
+            [(doc.id, doc.content_sha256) for doc in sources],
+        )
+        return hashlib.sha256(json.dumps(inputs, separators=(",", ":")).encode()).hexdigest()
+
+    @staticmethod
+    def _previous_candidates(db, check, target, sources, key):
+        """Reuse only the owner's completed shortlist. Recompute scores, spans and PDF."""
+        if not key or check.user_id != target.user_id:
+            return None
+        statistics = (
+            db.query(PlagiarismCheck.report_statistics)
+            .join(Document, Document.id == PlagiarismCheck.document_id)
+            .filter(
+                PlagiarismCheck.id != check.id,
+                PlagiarismCheck.user_id == target.user_id,
+                PlagiarismCheck.status == "completed",
+                PlagiarismCheck.reference_document_id.is_(None),
+                Document.user_id == target.user_id,
+                Document.deleted_at.is_(None),
+                Document.content_sha256 == target.content_sha256,
+                PlagiarismCheck.report_statistics["selection"]["key"].as_string() == key,
+            )
+            .order_by(PlagiarismCheck.id.desc()).limit(1).scalar()
+        )
+        if not statistics:
+            return None
+        ids = statistics["selection"].get("ids")
+        if not isinstance(ids, list) or not ids or any(type(i) is not int for i in ids):
+            return None
+        eligible = {doc.id: doc for doc in sources}
+        if len(set(ids)) != len(ids) or any(i not in eligible for i in ids):
+            return None
+        return [eligible[i] for i in ids]
 
     def _auto_index_embeddings_for_check(
         self,
@@ -933,12 +1020,16 @@ class RepositoryCheckService:
         # A detached attempt must never overwrite a later attempt's PDF.
         attempt = f"_attempt_{check_record.attempt_count}" if check_record.attempt_count else ""
         output_filename = f"highlighted_check_{check_record.id}{attempt}_{Path(target_doc.file_path).stem}.pdf"
+        render_stats = {}
         highlighted_file = self.pdf_service.generate_highlighted_pdf(
             source_pdf_path=target_doc.file_path,
             plagiarized_sentences=plagiarized_sentences,
             output_filename=output_filename,
             require_source_hover=require_source_hover,
+            render_stats=render_stats,
         )
+        if render_stats:
+            check_record.report_statistics = {**(check_record.report_statistics or {}), "rendered": render_stats}
         check_record.highlighted_file_path = highlighted_file
         check_record.updated_at = utc_now()
         check_record.heartbeat_at = check_record.updated_at

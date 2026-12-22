@@ -279,3 +279,29 @@ sumber atau sumber pembanding tidak tersedia, jumlah bernilai `null`.
 Tampilkan nol hanya untuk perbandingan yang memang menemukan nol judul
 serupa. Pemeriksaan lama dan perbandingan langsung dua dokumen dapat
 mengembalikan `title_similarity: null`.
+
+## Perbarui indeks dokumen terpilih
+
+Sesudah deploy dan migrasi startup API, jalankan perintah dari lingkungan
+backend yang memakai PostgreSQL, pgvector, penyimpanan dan layanan embedding
+yang sama dengan worker. Contoh ini memakai ID numerik dari kode AL.
+
+```bash
+python -m app.workers.refresh_repository_extraction --ids 101 102 --dry-run
+python -m app.workers.refresh_repository_extraction --ids 101 102 --apply
+```
+
+Mode bawaan hanya membaca metadata dan jumlah potongan yang tersimpan.
+Hanya dokumen alumni aktif yang dipublikasikan tanpa pemilik mahasiswa yang
+dapat diproses. Mode `--apply` memperbarui teks dan potongan yang kedaluwarsa,
+mempertahankan vektor potongan yang identik, lalu mengisi embedding yang
+belum tersedia dan mencoba ulang yang gagal. PDF dan hasil pemeriksaan
+sebelumnya tetap utuh.
+
+Periksa `status`, `page_range`, `chapter_start_pages`, `sentences`,
+`indexed`, `pending` dan `failed` per kode. Status `ready` mensyaratkan
+setiap BAB berisi potongan, ada embedding dan tidak ada yang tertunda atau
+gagal. Proses mengembalikan kode keluar 1 bila ada ID yang tidak memenuhi
+syarat atau belum selesai. Pembaruan berlangsung bertahap. Setelah
+memperbaiki kendala, jalankan ulang hanya untuk ID terkait. Lakukan
+pemeriksaan baru agar rentang sorotan dan lokasi dihitung dari teks baru.

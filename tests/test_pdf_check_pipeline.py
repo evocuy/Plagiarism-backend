@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pymupdf
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -18,6 +19,102 @@ def _pdf(path, text):
         page = pdf.new_page()
         page.insert_text((72, 72), text, fontsize=11)
         pdf.save(path)
+
+
+def test_appendix_header_does_not_truncate_a_later_required_chapter():
+    pages = [
+        "Sampul", "BAB I", "LAMPIRAN A", "BAB II", "BAB III", "BAB IV", "BAB V",
+        "Lampiran A memuat rincian percobaan.", "87\nLAMPIRAN A", "Data pendukung.",
+    ]
+    assert pdf_service.PDFService().detect_content_pages(pages, "skripsi", page_texts=pages) == (1, 7)
+
+
+@pytest.mark.parametrize("kind,expected_chapters", [("skripsi", 5), ("proposal", 3)])
+def test_copy_reaches_final_chapter_and_keeps_numeric_body_line(tmp_path, monkeypatch, kind, expected_chapters):
+    monkeypatch.setattr(pdf_service, "UPLOAD_DIR", tmp_path)
+    path = tmp_path / "sample.pdf"
+    numeric = "187.100 jiwa dengan laju pertumbuhan penduduk sebesar 1,71% per"
+    paragraphs = [
+        "Lampiran A memuat informasi tambahan tentang pengumpulan data penduduk.",
+        "Pengolahan data memerlukan metode pemilihan sampel yang konsisten.",
+        numeric + "\ntahun tercatat dalam laporan.",
+        "Analisis dilakukan memakai perangkat pengolahan data statistik terbaru.",
+        "Pengujian menunjukkan bahwa sistem mampu memenuhi kebutuhan pengguna.",
+    ][:expected_chapters]
+    paragraphs.append("Lampiran ini berisi uraian pendukung kegiatan riset tersebut.")
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((60, 70), "Sampul")
+        for chapter, paragraph in enumerate(paragraphs[:expected_chapters], 1):
+            pdf.new_page().insert_text((60, 70), f"BAB {chapter}\n{paragraph}", fontsize=10)
+        pdf.new_page().insert_text((60, 70), paragraphs[-1], fontsize=10)
+        pdf.new_page().insert_text((60, 70), "123\nDAFTAR\nPUSTAKA\nDaftar ini tidak boleh tersorot.")
+        pdf.save(path)
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as db:
+        owner = User(identifier="owner", password="unused", role="mahasiswa")
+        db.add(owner)
+        db.flush()
+        target = Document(title="sample", document_type=kind, file_path=str(path), user_id=owner.id)
+        source = Document(title="copy", document_type=kind, file_path=str(path), source_origin="alumni",
+                          repository_status="published", extraction_metadata={
+                              "text_extraction_version": 4, "chunk_extraction_version": 4,
+                          }, extracted_text=paragraphs[0], cleaned_text="lama", text_extracted_at=utc_now())
+        db.add_all([target, source])
+        db.commit()
+        run = RepositoryCheckService().run_repository_check(document_id=target.id, db=db, auto_index_embeddings=False)
+        check = db.get(PlagiarismCheck, run["check_id"])
+        detail = get_check_matches(check.id, current_user=owner, db=db)
+        assert check.overall_similarity > .99
+        assert detail["title_similarity"]["message"] == "Perbandingan judul belum tersedia untuk pemeriksaan ini."
+        assert detail["title_similarity"]["count"] is None
+        assert source.extraction_metadata["checked_pages_range"]["end_page"] == expected_chapters + 2
+        matches = detail["results"][0]["matches"]
+        assert {m["source_chapter"] for m in matches} == {f"bab_{i+1}" for i in range(expected_chapters)}
+        assert {m["source_page_number"] for m in matches} == set(range(2, expected_chapters + 3))
+        assert any(m["submitted_text"].startswith(numeric) for m in matches)
+        total = sum(len(paragraph.split()) for paragraph in paragraphs)
+        assert detail["submission_summary"] == run["submission_summary"] == {
+            "word_count": total, "sentence_count": len(paragraphs), "extraction_version": PDF_EXTRACTION_VERSION,
+        }
+        summary = detail["highlight_summary"]
+        assert summary["highlighted_word_count_basis"] == "rendered_pdf_words"
+        assert summary["highlighted_word_count"] == run["highlight_summary"]["highlighted_word_count"] == total
+        with pymupdf.open(check.highlighted_file_path) as pdf:
+            # Count centers independently of the saved offsets and summary.
+            seen = set()
+            for page in pdf:
+                annotations = [a for a in (page.annots() or []) if a.type[1] == "Highlight"]
+                for index, (x0, y0, x1, y1, *_) in enumerate(page.get_text("words")):
+                    center = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
+                    if any(a.rect.contains(center) for a in annotations):
+                        seen.add((page.number, index))
+            assert len(seen) == total
+    engine.dispose()
+
+
+def test_pdf_word_count_unions_overlaps_and_ignores_failed_annotations(tmp_path, monkeypatch):
+    service = pdf_service.PDFService()
+    path = tmp_path / "overlap.pdf"
+    body = "Analisis 187.100 sampel dengan toleransi 1,71% per tahun."
+    with pymupdf.open() as pdf:
+        for _ in range(3):
+            pdf.new_page().insert_text((60, 70), body, fontsize=11)
+        pdf.save(path)
+    add = service._add_highlight
+    monkeypatch.setattr(service, "_add_highlight", lambda page, rect, labels: page.number != 2 and add(page, rect, labels))
+    stats = {}
+    service._write_highlighted_pdf(str(path), [
+        {"page": 1, "sentence": "Analisis 187.100 sampel dengan"},
+        {"page": 1, "sentence": "sampel dengan toleransi 1,71% per tahun."},
+        {"page": 1, "sentence": "teks hilang"},
+        {"page": 2, "sentence": body},
+        {"page": 3, "sentence": body},
+    ], tmp_path / "highlighted.pdf", stats)
+    assert stats["highlighted_word_count"] == len(body.split()) * 2
+    assert stats["highlighted_match_count"] == 3
+    assert stats["highlighted_page_numbers"] == [1, 2]
 
 
 def test_real_check_filters_headings_and_preserves_body_match_locations(tmp_path, monkeypatch):

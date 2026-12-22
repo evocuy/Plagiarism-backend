@@ -438,7 +438,10 @@ def _serialize_check_final_result(
         check.status == "completed" and pdf_available(check.highlighted_file_path)
     )
     is_completed = check.status == "completed"
-    highlight_summary = similarity_result_service.summarize_highlight_matches(persisted_highlight_matches)
+    statistics = check.report_statistics or {}
+    highlight_summary = similarity_result_service.summarize_highlight_matches(
+        persisted_highlight_matches, statistics.get("rendered"),
+    )
     for source in highlight_summary["source_documents"]:
         source["similarity_rank"] = similarity_ranks[source["document_id"]]
         source["source_code"] = source_code(source["document_id"])
@@ -467,6 +470,7 @@ def _serialize_check_final_result(
         "results": detailed_results,
         "total_plagiarized_sentences": len(persisted_highlight_matches),
         "highlight_summary": highlight_summary,
+        "submission_summary": statistics.get("submission") if is_completed else None,
         "highlighted_pdf_available": highlighted_pdf_available,
         "highlighted_pdf_url": (
             f"/api/plagiarism/check/{check.id}/download-highlighted"

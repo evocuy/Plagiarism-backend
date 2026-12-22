@@ -47,6 +47,10 @@ def compare_titles(target, sources) -> dict:
     count = len(candidates) if compared else None
     return {
         "status": status,
+        "message": (
+            "Perbandingan judul belum tersedia untuk pemeriksaan ini."
+            if status in {"target_title_unavailable", "source_titles_unavailable"} else None
+        ),
         "method": "word_set_dice",
         "threshold": threshold,
         "compared_count": compared,
