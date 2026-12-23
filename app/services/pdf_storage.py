@@ -167,6 +167,10 @@ def close_object(response) -> None:
         response.release_conn()
 
 
+class PDFIntegrityError(PDFStorageError):
+    """A full object read did not match the document registered at upload."""
+
+
 class MinioPDFStorage:
     def __init__(self, client: Minio, bucket: str, *, curl_executable: str | None = None):
         self.client = client
@@ -278,10 +282,17 @@ class MinioPDFStorage:
             close_object(response)
 
     @contextmanager
-    def materialize(self, reference: str):
+    def materialize(self, reference: str, *, expected_sha256: str | None = None):
         with TemporaryDirectory(prefix="minio-pdf-") as directory:
             path = Path(directory) / "input.pdf"
-            self._download(reference, path)
+            _, digest = self._download(reference, path)
+            # A substituted PDF can have HTTP 200 and a valid Content-Length.
+            # Reject it before any parser, indexer or renderer sees the file.
+            if expected_sha256 and digest != expected_sha256.lower():
+                raise PDFIntegrityError(
+                    "Isi PDF yang diunduh tidak sesuai dengan dokumen tersimpan.",
+                    operation="verify_download",
+                )
             yield path
 
     def verify(self, reference: str, size: int, sha256: str) -> bool:
@@ -318,6 +329,16 @@ class MinioPDFStorage:
                     (monotonic() - started) * 1000, exc.diagnostic(),
                 )
                 sleep(STORAGE_RETRY_PAUSE_SECONDS)
+
+
+@contextmanager
+def verified_pdf_source(reference: str, content_sha256: str | None):
+    """Check a full MinIO read against the stored file digest before processing it."""
+    if not content_sha256 or not is_minio_reference(reference):
+        yield reference
+        return
+    with get_minio_storage().materialize(reference, expected_sha256=content_sha256) as path:
+        yield str(path)
 
 
 @lru_cache(maxsize=1)

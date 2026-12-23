@@ -620,7 +620,9 @@ def get_comparison_source_pdf(
     source_path = watermark_service.resolve_source(result.source_document.file_path)
     if source_path is None:
         raise HTTPException(404, "PDF pembanding tidak tersedia untuk hasil ini.")
-    watermarked_path = watermark_service.get_pdf(source_path)
+    watermarked_path = watermark_service.get_pdf(
+        source_path, expected_sha256=result.source_document.content_sha256,
+    )
     return pdf_download(
         watermarked_path, f"pembanding-{source_document_id}-watermark.pdf", request,
         missing_detail="PDF pembanding tidak tersedia untuk hasil ini.",

@@ -340,6 +340,8 @@ class RepositoryCheckService:
                             "similarity_percentage": f"{round(score * 100, 2)}%",
                         }
                     )
+                except pdf_storage.PDFIntegrityError:
+                    raise
                 except Exception as repo_err:
                     report_error(repo_err, CHECK_ERROR, operation="compare_repository_source")
 
@@ -1021,13 +1023,14 @@ class RepositoryCheckService:
         attempt = f"_attempt_{check_record.attempt_count}" if check_record.attempt_count else ""
         output_filename = f"highlighted_check_{check_record.id}{attempt}_{Path(target_doc.file_path).stem}.pdf"
         render_stats = {}
-        highlighted_file = self.pdf_service.generate_highlighted_pdf(
-            source_pdf_path=target_doc.file_path,
-            plagiarized_sentences=plagiarized_sentences,
-            output_filename=output_filename,
-            require_source_hover=require_source_hover,
-            render_stats=render_stats,
-        )
+        with pdf_storage.verified_pdf_source(target_doc.file_path, target_doc.content_sha256) as source:
+            highlighted_file = self.pdf_service.generate_highlighted_pdf(
+                source_pdf_path=source,
+                plagiarized_sentences=plagiarized_sentences,
+                output_filename=output_filename,
+                require_source_hover=require_source_hover,
+                render_stats=render_stats,
+            )
         if render_stats:
             check_record.report_statistics = {**(check_record.report_statistics or {}), "rendered": render_stats}
         check_record.highlighted_file_path = highlighted_file

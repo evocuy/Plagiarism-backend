@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,8 @@ from app.models.schemas import Document, PlagiarismCheck, SimilarityMatch, Simil
 from app.routes import auth, documents, plagiarism
 from app.services import pdf_service, pdf_storage
 from app.services.check_queue_service import CheckQueueService
+from app.services.document_chunk_service import DocumentChunkService
+from app.services.document_text_service import DocumentTextService
 from app.services.error_service import CodedHTTPError, coded_http_error
 from app.services.repository_check_service import RepositoryCheckService
 from app.services.repository_import_files import discover_pdfs
@@ -85,6 +88,52 @@ def db():
     with sessionmaker(bind=engine)() as session:
         yield session
     engine.dispose()
+
+
+def test_substitute_pdf_with_http_200_cannot_replace_index_or_generate_reports(storage, db, tmp_path):
+    reference = storage.reference("repository/proposal/original.pdf")
+    key = (storage.bucket, storage.object_key(reference))
+    original = make_pdf(tmp_path / "proposal" / "original.pdf").read_bytes()
+    storage.client.files[key] = original
+    document = Document(
+        title="test", document_type="proposal", file_path=reference,
+        content_sha256=hashlib.sha256(original).hexdigest(),
+    )
+    db.add(document)
+    db.commit()
+    texts, chunks = DocumentTextService(), DocumentChunkService()
+    initial = texts.get_or_extract_text(document, db)
+    original_chunks = chunks.get_or_build_sentence_chunks(document, db)
+    assert original_chunks
+    with pymupdf.open() as substitute:
+        substitute.new_page().insert_text((60, 80), "This is a replacement message instead of the stored document.")
+        storage.client.files[key] = substitute.tobytes()
+    for operation in (texts.get_or_extract_text, chunks.get_or_build_sentence_chunks):
+        with pytest.raises(pdf_storage.PDFStorageError) as err:
+            operation(document, db, refresh_cache=True)
+        assert err.value.operation == "verify_download"
+        assert storage.client.last_response.status == 200 and storage.client.last_response.released
+        db.expire_all()
+        assert document.extracted_text == initial["full_text"]
+        assert chunks.get_or_build_sentence_chunks(document, db) == original_chunks
+    document.extraction_metadata = {**document.extraction_metadata, "chunk_extraction_version": 4}
+    db.commit()
+    with pytest.raises(pdf_storage.PDFIntegrityError):
+        RepositoryCheckService().repository_candidate_service._build_reference_corpus([document], db)
+    check = PlagiarismCheck(document_id=document.id, overall_similarity=.5, status="completed")
+    db.add(check)
+    db.commit()
+    with pytest.raises(pdf_storage.PDFStorageError, match="tidak sesuai"):
+        RepositoryCheckService()._generate_highlighted_pdf(
+            check_record=check, target_doc=document, plagiarized_sentences=[], db=db,
+        )
+    with pytest.raises(HTTPException) as err:
+        WatermarkService(upload_dir=tmp_path).get_pdf(reference, expected_sha256=document.content_sha256)
+    assert err.value.status_code == 503
+    assert not check.highlighted_file_path
+    assert list(storage.client.files) == [key]
+    storage.client.files[key] = original
+    assert texts.get_or_extract_text(document, db, refresh_cache=True)["full_text"] == initial["full_text"]
 
 
 @pytest.mark.parametrize("highlight_upload", ["ok", "reset", "object_missing"])

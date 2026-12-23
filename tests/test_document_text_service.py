@@ -9,6 +9,7 @@ from app.services.pdf_service import PDF_EXTRACTION_VERSION
 class FakeDocument:
     def __init__(self):
         self.file_path = "sample.pdf"
+        self.content_sha256 = None
         self.document_type = "skripsi"
         self.extracted_text = None
         self.cleaned_text = None

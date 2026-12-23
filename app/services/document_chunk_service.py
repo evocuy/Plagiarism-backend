@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models.schemas import Document, DocumentChunk
 from app.services.pdf_limits import PDFLimitExceeded, PDFProcessingLimits
+from app.services.pdf_storage import verified_pdf_source
 from app.services.pdf_service import PDFService, PDF_EXTRACTION_VERSION
 from app.services.similarity_service import SimilarityService
 
@@ -32,10 +33,11 @@ class DocumentChunkService:
 
         # Extract/validate first: a failed refresh must not erase a usable cache.
         # Old versions still raise instead of returning heading-bearing chunks.
-        sentences = self.pdf_service.extract_sentences_with_pages(
-            document.file_path,
-            document_type=document.document_type,
-        )
+        with verified_pdf_source(document.file_path, document.content_sha256) as source:
+            sentences = self.pdf_service.extract_sentences_with_pages(
+                source,
+                document_type=document.document_type,
+            )
         if len(sentences) > self.limits.max_chunks:
             raise PDFLimitExceeded("Jumlah potongan teks PDF melebihi batas pemrosesan.")
 

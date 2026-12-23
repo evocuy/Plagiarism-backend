@@ -46,6 +46,26 @@ sudo docker compose -p backend up -d --no-deps --no-build --wait --wait-timeout 
 sudo docker compose -p backend up -d --no-deps --no-build check-worker
 ```
 
+## Periksa integritas PDF saat diproses
+
+Untuk dokumen MinIO yang memiliki `content_sha256`, backend memeriksa
+checksum hasil unduhan sebelum ekstraksi teks, pembuatan potongan kalimat,
+pembuatan sorotan, dan watermark. Checksum mengacu pada berkas yang
+disimpan setelah pemotongan. Berkas dengan status HTTP 200 dan panjang
+respons yang benar pun dapat berbeda dari berkas yang diimpor.
+
+Jika pemeriksaan gagal, backend menolak berkas tersebut sebelum diproses.
+Kesalahan `PDFIntegrityError` memiliki penanda operasi `verify_download`.
+Periksa waktu kejadian, kode AL, ukuran objek di penyimpanan, dan checksum
+hasil unduhan dari lingkungan worker. Bandingkan dengan checksum tersimpan
+sebelum menjalankan ulang indeks. Jangan menimpa checksum acuan berdasarkan
+respons yang gagal diverifikasi.
+
+Pemeriksaan ini berlaku pada pembacaan penuh PDF sumber. Riwayat tanpa
+checksum tetap memerlukan verifikasi terpisah. Kecocokan checksum hanya
+memastikan isi sama dengan berkas acuan dan tidak menjamin berkas bebas
+dari malware.
+
 ## Pulihkan PDF highlight yang hilang
 
 Gunakan ID pengecekan yang sudah selesai, misalnya `123` dan `124`. Command ini

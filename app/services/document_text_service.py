@@ -4,6 +4,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy.orm import Session
 
 from app.models.schemas import Document
+from app.services.pdf_storage import verified_pdf_source
 from app.services.pdf_service import PDFService, PDF_EXTRACTION_VERSION
 from app.services.similarity_service import SimilarityService
 from app.services.error_service import TEXT_ERROR, report_error
@@ -28,10 +29,11 @@ class DocumentTextService:
             return self._build_cached_result(document)
 
         try:
-            extracted = self.pdf_service.extract_text_from_pdf(
-                document.file_path,
-                document_type=document.document_type,
-            )
+            with verified_pdf_source(document.file_path, document.content_sha256) as source:
+                extracted = self.pdf_service.extract_text_from_pdf(
+                    source,
+                    document_type=document.document_type,
+                )
             cleaned_text = self.similarity_service.clean_text(extracted["full_text"])
 
             # Keep metadata that a concurrent chunk build already committed.

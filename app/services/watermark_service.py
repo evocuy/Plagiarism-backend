@@ -72,14 +72,16 @@ class WatermarkService:
             return None
         return candidate
 
-    def get_pdf(self, source: Path | str) -> Path | str:
+    def get_pdf(self, source: Path | str, *, expected_sha256: str | None = None) -> Path | str:
         if not self.slots.acquire(blocking=False):
             raise HTTPException(503, "Pembuatan PDF sedang penuh. Silakan coba lagi.", headers={"Retry-After": "5"})
         with ExitStack() as stack:
             stack.callback(self.slots.release)
             if pdf_storage.is_minio_reference(source):
                 try:
-                    source = stack.enter_context(pdf_storage.get_minio_storage().materialize(source))
+                    source = stack.enter_context(
+                        pdf_storage.get_minio_storage().materialize(source, expected_sha256=expected_sha256)
+                    )
                 except FileNotFoundError:
                     raise HTTPException(404, "PDF pembanding tidak tersedia untuk hasil ini.") from None
                 except pdf_storage.PDFStorageError:
