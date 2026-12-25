@@ -9,7 +9,7 @@ from app.services.document_chunk_service import DocumentChunkService
 from app.services.embedding_service import EmbeddingService
 from app.services.tfidf_service import TfidfService
 from app.services.pdf_service import PDF_EXTRACTION_VERSION
-from app.services.pdf_storage import PDFIntegrityError
+from app.services.pdf_storage import PDFStorageError
 from app.services.error_service import EMBEDDING_ERROR, report_error
 from app.services.candidate_index_service import (
     MAX_HNSW_DIMENSIONS, embedding_predicate, hnsw_index_name, hnsw_index_state,
@@ -189,7 +189,7 @@ class RepositoryCandidateService:
         for document in repository_documents:
             try:
                 chunks = self.document_chunk_service.get_or_build_sentence_chunks(document, db)
-            except PDFIntegrityError:
+            except PDFStorageError:
                 # Silently dropping a source would undercount its matches.
                 raise
             except Exception:

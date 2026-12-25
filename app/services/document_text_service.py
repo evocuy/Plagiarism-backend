@@ -38,14 +38,7 @@ class DocumentTextService:
 
             # Keep metadata that a concurrent chunk build already committed.
             db.refresh(document, attribute_names=["extraction_metadata"], with_for_update=True)
-            document.extracted_text = extracted["full_text"]
-            document.cleaned_text = cleaned_text
-            document.extraction_metadata = {
-                **(document.extraction_metadata or {}),
-                **self._build_metadata(extracted),
-            }
-            document.text_extracted_at = datetime.now(timezone.utc).replace(tzinfo=None)
-            document.text_extraction_error = None
+            self.stage_extracted_text(document, extracted, cleaned_text)
             db.add(document)
             db.commit()
             db.refresh(document)
@@ -77,8 +70,15 @@ class DocumentTextService:
             "cleaned_text": document.cleaned_text or "",
         }
 
-    def _build_metadata(self, extracted: Dict[str, Any]) -> Dict[str, Any]:
-        return {
+    @staticmethod
+    def stage_extracted_text(document: Document, extracted: Dict[str, Any], cleaned_text: str) -> None:
+        """Stage the text under the caller's document lock, without committing."""
+        document.extracted_text = extracted["full_text"]
+        document.cleaned_text = cleaned_text
+        document.text_extracted_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        document.text_extraction_error = None
+        document.extraction_metadata = {
+            **(document.extraction_metadata or {}),
             "text_extraction_version": PDF_EXTRACTION_VERSION,
             "total_pages": extracted.get("total_pages"),
             "checked_pages_range": extracted.get("checked_pages_range"),

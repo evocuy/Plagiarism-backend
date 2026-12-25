@@ -70,6 +70,41 @@ hasil unduhan dari lingkungan worker. Bandingkan dengan checksum tersimpan
 sebelum menjalankan ulang indeks. Jangan menimpa checksum acuan berdasarkan
 respons yang gagal diverifikasi.
 
+Jika koneksi terputus saat membaca isi objek lalu respons berikutnya gagal
+verifikasi, worker mencatat `PDFInterruptedDownload`. Cocokkan jam UTC dan
+`s3_request_id` pada baris `pdf_read_retry` dengan log MinIO. Baris
+`pdf_read_failed` mencatat percobaan terakhir. Tanda `-` menunjukkan nilai
+tidak tersedia atau formatnya tidak dikenali. HTTP 200 saja tidak membuktikan
+bahwa respons berasal dari MinIO. Jangan mengirim kunci, URL atau isi respons
+untuk penelusuran.
+
+## Menyiapkan pembanding sebelum pemeriksaan
+
+Jalankan dari direktori backend VM setelah memperbarui versi ekstraksi.
+Pemeriksaan awal berikut hanya membaca database.
+
+```bash
+sudo docker compose -p backend run --rm --no-deps -T backend \
+  python -m app.workers.refresh_repository_extraction --pending --dry-run
+```
+
+Gunakan `--ids` untuk memilih beberapa ID alumni sebagai uji awal.
+Setelah koneksi penyimpanan dan layanan embedding dipastikan berfungsi,
+jalankan pembaruan di luar jam sibuk.
+
+```bash
+sudo docker compose -p backend run --rm --no-deps -T backend \
+  python -m app.workers.refresh_repository_extraction --pending --apply
+```
+
+Pemilihan mencakup pembanding aktif dengan versi teks atau potongan yang lama,
+teks yang belum tersimpan, atau potongan isi yang belum berhasil diindeks.
+Jika kedua versi sudah lama, worker membuat teks dan potongan dari satu
+unduhan MinIO yang lolos verifikasi. Vektor kalimat yang tetap sama dapat
+digunakan kembali. Perintah ini tidak mengubah PDF atau skor lama.
+Periksa entri `failed` dan `incomplete` lalu ulangi pemeriksaan awal.
+Setiap dokumen diproses sendiri sehingga pekerjaan yang berhasil tetap tersimpan.
+
 Pemeriksaan ini berlaku pada pembacaan penuh PDF sumber. Riwayat tanpa
 checksum tetap memerlukan verifikasi terpisah. Kecocokan checksum hanya
 memastikan isi sama dengan berkas acuan dan tidak menjamin berkas bebas

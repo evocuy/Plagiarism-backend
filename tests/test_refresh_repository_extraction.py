@@ -25,6 +25,7 @@ def test_selected_alumni_only_dry_run_preflight_and_retry(tmp_path, monkeypatch)
                           extraction_metadata={"chunk_extraction_version": 4, "text_extraction_version": 4})
         db.add_all([source, student])
         db.commit()
+        assert worker.pending_ids(db) == [source.id]
         assert worker.refresh_one(db, student.id, apply=True)["status"] == "ineligible"
         assert worker.refresh_one(db, source.id)["chunk_version"] == 4
         assert source.extracted_text is None
@@ -51,7 +52,12 @@ def test_selected_alumni_only_dry_run_preflight_and_retry(tmp_path, monkeypatch)
         assert report["sentences"] == {"bab_1": 1, "bab_2": 1, "bab_3": 1}
         assert worker.refresh_one(db, source.id, apply=True)["indexed"] == 3
         assert len(stored) == 3
+        assert worker.pending_ids(db) == []
+        db.query(DocumentChunk).first().embedding_generated_at = None
+        db.commit()
+        assert worker.pending_ids(db) == [source.id]
         source.deleted_at = utc_now()
         db.commit()
+        assert worker.pending_ids(db) == []
         assert worker.refresh_one(db, source.id, apply=True)["status"] == "ineligible"
     engine.dispose()

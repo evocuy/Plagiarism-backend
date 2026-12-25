@@ -4,9 +4,11 @@ from typing import Any, Dict, List, Optional, Sequence
 from sqlalchemy.orm import Session
 
 from app.models.schemas import Document, DocumentChunk
+from app.services.document_text_service import DocumentTextService
 from app.services.pdf_limits import PDFLimitExceeded, PDFProcessingLimits
-from app.services.pdf_storage import verified_pdf_source
+from app.services.pdf_storage import is_minio_reference, verified_pdf_source
 from app.services.pdf_service import PDFService, PDF_EXTRACTION_VERSION
+from app.services.repository_policy_service import is_comparison_source
 from app.services.similarity_service import SimilarityService
 
 
@@ -33,11 +35,20 @@ class DocumentChunkService:
 
         # Extract/validate first: a failed refresh must not erase a usable cache.
         # Old versions still raise instead of returning heading-bearing chunks.
+        # Upgrade both caches from the same verified download. Scoring would
+        # otherwise fetch the same object again after candidate selection.
+        extracted = None
         with verified_pdf_source(document.file_path, document.content_sha256) as source:
-            sentences = self.pdf_service.extract_sentences_with_pages(
-                source,
-                document_type=document.document_type,
-            )
+            if (is_minio_reference(document.file_path) and document.content_sha256
+                    and is_comparison_source(document)
+                    and metadata.get("text_extraction_version") != PDF_EXTRACTION_VERSION):
+                extracted = self.pdf_service.extract_text_from_pdf(source, document_type=document.document_type)
+                sentences = self.pdf_service.sentences_from_extraction(extracted)
+                cleaned_text = self.similarity_service.clean_text(extracted["full_text"])
+            else:
+                sentences = self.pdf_service.extract_sentences_with_pages(
+                    source, document_type=document.document_type,
+                )
         if len(sentences) > self.limits.max_chunks:
             raise PDFLimitExceeded("Jumlah potongan teks PDF melebihi batas pemrosesan.")
 
@@ -79,8 +90,10 @@ class DocumentChunkService:
             else:
                 chunk_records = self._reuse_unchanged_chunks(document, db, chunk_records)
             db.add_all(chunk_records)
+            if extracted is not None and metadata.get("text_extraction_version") != PDF_EXTRACTION_VERSION:
+                DocumentTextService.stage_extracted_text(document, extracted, cleaned_text)
             document.extraction_metadata = {
-                **metadata,
+                **(document.extraction_metadata or {}),
                 "chunk_extraction_version": PDF_EXTRACTION_VERSION,
             }
             db.add(document)

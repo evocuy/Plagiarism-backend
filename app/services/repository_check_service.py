@@ -31,7 +31,9 @@ from app.services.similarity_result_service import SimilarityResultService, sour
 from app.services.similarity_service import SimilarityService
 from app.services.title_similarity_service import compare_titles
 from app.services.repository_policy_service import comparison_source_filters, is_comparison_source
-from app.services.error_service import CHECK_ERROR, EMBEDDING_ERROR, PDF_INTEGRITY_ERROR, TEXT_ERROR, report_error
+from app.services.error_service import (
+    CHECK_ERROR, EMBEDDING_ERROR, PDF_DOWNLOAD_ERROR, PDF_INTEGRITY_ERROR, TEXT_ERROR, report_error,
+)
 
 
 ProgressReporter = Callable[[int, str, str], None]
@@ -343,7 +345,7 @@ class RepositoryCheckService:
                             "similarity_percentage": f"{round(score * 100, 2)}%",
                         }
                     )
-                except pdf_storage.PDFIntegrityError:
+                except pdf_storage.PDFStorageError:
                     raise
                 except Exception as repo_err:
                     report_error(repo_err, CHECK_ERROR, operation="compare_repository_source")
@@ -769,7 +771,11 @@ class RepositoryCheckService:
             # has persisted it. Keep the original public ID and its diagnostic.
             if check_record and check_record.status in {"failed", "completed"}:
                 return
-            message = PDF_INTEGRITY_ERROR if isinstance(error, pdf_storage.PDFIntegrityError) else CHECK_ERROR
+            message = CHECK_ERROR
+            if isinstance(error, pdf_storage.PDFInterruptedDownload):
+                message = PDF_DOWNLOAD_ERROR
+            elif isinstance(error, pdf_storage.PDFIntegrityError):
+                message = PDF_INTEGRITY_ERROR
             public_error = report_error(error, message, operation=operation)
             if not check_record:
                 return

@@ -127,6 +127,66 @@ def test_verified_read_rechecks_replacement_once_without_exposing_it(
     assert "private-sample" not in caplog.text and digest not in caplog.text
 
 
+def test_stale_alumni_chunks_and_scoring_use_one_verified_download(storage, db, tmp_path, monkeypatch):
+    original = make_pdf(tmp_path / "source.pdf").read_bytes()
+    ref = storage.reference("repository/proposal/private.pdf")
+    doc = Document(title="source", document_type="proposal", file_path=ref, source_origin="alumni",
+                   repository_status="published", content_sha256=hashlib.sha256(original).hexdigest(),
+                   extraction_metadata={"text_extraction_version": 4, "chunk_extraction_version": 4,
+                                        "repository_import": {"trim": True}})
+    db.add(doc)
+    db.commit()
+    calls = []
+
+    def read_once(*args, **kwargs):
+        calls.append(1)
+        assert len(calls) == 1
+        return ObjectBody(original, 200, {"Content-Length": str(len(original))})
+
+    monkeypatch.setattr(storage.client, "get_object", read_once)
+    chunks = DocumentChunkService().get_or_build_sentence_chunks(doc, db)
+    db.expire_all()
+    result = DocumentTextService().get_or_extract_text(doc, db)
+    assert chunks and result["cleaned_text"] and chunks[0]["sentence"] in result["full_text"]
+    assert result["text_extraction_version"] == result["chunk_extraction_version"] == pdf_service.PDF_EXTRACTION_VERSION
+    assert result["repository_import"] == {"trim": True}
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("second_reset", [False, True])
+def test_interrupted_source_keeps_old_cache_and_stops_scoring(storage, db, monkeypatch, caplog, second_reset):
+    ref = storage.reference("repository/proposal/private.pdf")
+    doc = Document(title="source", document_type="proposal", file_path=ref, source_origin="alumni",
+                   repository_status="published", content_sha256="a" * 64, extracted_text="old text",
+                   extraction_metadata={"text_extraction_version": 4, "chunk_extraction_version": 4})
+    db.add(doc)
+    db.commit()
+
+    def interrupted(_amount):
+        yield b"partial"
+        raise ProtocolError("private transport error", ConnectionResetError())
+
+    first = ObjectBody(b"", 200, {"Content-Length": "1234567", "x-amz-request-id": "0123456789abcdef"})
+    second = ObjectBody(b"untrusted response", 200, {"x-amz-request-id": "private value"})
+    first.stream = interrupted
+    if second_reset:
+        second.stream = interrupted
+    responses = iter([first, second])
+    monkeypatch.setattr(storage.client, "get_object", lambda *a, **kw: next(responses))
+    monkeypatch.setattr(pdf_storage, "sleep", lambda delay: None)
+    expected = pdf_storage.PDFStorageError if second_reset else pdf_storage.PDFInterruptedDownload
+    with pytest.raises(expected) as err:
+        RepositoryCheckService().repository_candidate_service._build_reference_corpus([doc], db)
+    assert type(err.value) is expected
+    assert first.released and second.released
+    assert "s3_request_id=0123456789abcdef" in caplog.text
+    assert "pdf_read_failed" in caplog.text and "s3_request_id=-" in caplog.text
+    assert "private" not in caplog.text and "untrusted" not in caplog.text
+    db.expire_all()
+    assert doc.extracted_text == "old text" and not doc.chunks
+    assert doc.extraction_metadata["chunk_extraction_version"] == 4
+
+
 def test_substitute_pdf_with_http_200_cannot_replace_index_or_generate_reports(storage, db, tmp_path):
     reference = storage.reference("repository/proposal/original.pdf")
     key = (storage.bucket, storage.object_key(reference))

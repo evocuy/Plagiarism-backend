@@ -171,6 +171,10 @@ class PDFIntegrityError(PDFStorageError):
     """A full object read did not match the document registered at upload."""
 
 
+class PDFInterruptedDownload(PDFIntegrityError):
+    """A broken transfer was followed by a response with the wrong digest."""
+
+
 class MinioPDFStorage:
     def __init__(self, client: Minio, bucket: str, *, curl_executable: str | None = None):
         self.client = client
@@ -295,12 +299,15 @@ class MinioPDFStorage:
         self, reference: str, path: Path | None = None, *, expected_sha256: str | None = None,
     ) -> tuple[int, str]:
         """Share one retry across transport and integrity failures, starting at byte zero."""
+        interrupted = False
         for last_attempt in (False, True):
             started = monotonic()
             digest = hashlib.sha256()
             downloaded = 0
+            headers = {}
             try:
                 with self._read(reference) as response, (path.open("wb") if path else nullcontext()) as output:
+                    headers = response.headers
                     for chunk in response.stream(CHUNK_SIZE):
                         downloaded += len(chunk)
                         digest.update(chunk)
@@ -319,18 +326,30 @@ class MinioPDFStorage:
                 # A replacement PDF may also have HTTP 200 and a valid length.
                 # Neither response can reach the parser without matching the original.
                 if expected_sha256 and actual_sha256 != expected_sha256.lower():
-                    raise PDFIntegrityError(
+                    error_type = PDFInterruptedDownload if interrupted else PDFIntegrityError
+                    raise error_type(
                         "Isi PDF yang diunduh tidak sesuai dengan dokumen tersimpan.",
                         operation="verify_download",
                     )
                 return downloaded, actual_sha256
             except PDFStorageError as exc:
-                if last_attempt or not (exc.retryable or isinstance(exc, PDFIntegrityError)):
-                    raise
+                retry = not last_attempt and (exc.retryable or isinstance(exc, PDFIntegrityError))
+                # Correlate with storage traces without logging a key, URL,
+                # response body, user identity or arbitrary header values.
+                request_id = headers.get("x-amz-request-id") or ""
+                length = headers.get("Content-Length") or ""
                 logger.warning(
-                    "operation=pdf_read_retry elapsed_ms=%d storage_detail=%s",
-                    (monotonic() - started) * 1000, exc.diagnostic(),
+                    "operation=%s elapsed_ms=%d bytes_read=%d declared_bytes=%s "
+                    "s3_request_id=%s has_etag=%s storage_detail=%s",
+                    "pdf_read_retry" if retry else "pdf_read_failed",
+                    (monotonic() - started) * 1000, downloaded,
+                    length if re.fullmatch(r"[0-9]{1,16}", length) else "-",
+                    request_id if re.fullmatch(r"[A-Fa-f0-9]{16,32}", request_id) else "-",
+                    bool(headers.get("ETag")), exc.diagnostic(),
                 )
+                if not retry:
+                    raise
+                interrupted = exc.operation == "read_object_body"
                 sleep(STORAGE_RETRY_PAUSE_SECONDS)
 
 

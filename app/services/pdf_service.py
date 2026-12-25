@@ -404,6 +404,9 @@ class PDFService:
 
     def extract_sentences_with_pages(self, file_path: str, filter_bab: bool = True, document_type: str = "skripsi"):
         extracted = self.extract_text_from_pdf(file_path, filter_bab=filter_bab, document_type=document_type)
+        return self.sentences_from_extraction(extracted)
+
+    def sentences_from_extraction(self, extracted: Dict[str, Any]) -> List[Dict[str, Any]]:
         chapter_validation = extracted["chapter_validation"]
         detected_chapters = chapter_validation.get("detected_chapters", [])
         sentences_info = []
