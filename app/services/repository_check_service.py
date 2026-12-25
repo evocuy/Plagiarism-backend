@@ -31,7 +31,7 @@ from app.services.similarity_result_service import SimilarityResultService, sour
 from app.services.similarity_service import SimilarityService
 from app.services.title_similarity_service import compare_titles
 from app.services.repository_policy_service import comparison_source_filters, is_comparison_source
-from app.services.error_service import CHECK_ERROR, EMBEDDING_ERROR, TEXT_ERROR, report_error
+from app.services.error_service import CHECK_ERROR, EMBEDDING_ERROR, PDF_INTEGRITY_ERROR, TEXT_ERROR, report_error
 
 
 ProgressReporter = Callable[[int, str, str], None]
@@ -134,6 +134,9 @@ class RepositoryCheckService:
             try:
                 target_data = self.document_text_service.get_or_extract_text(target_doc, db)
                 clean_target = self.similarity_service.repository_scoring_text(target_data)
+            except pdf_storage.PDFStorageError:
+                # Preserve the storage operation and exception type for the job's error ID.
+                raise
             except Exception as exc:
                 raise report_error(exc, TEXT_ERROR, operation="check_target_extraction").http_exception() from None
 
@@ -755,16 +758,24 @@ class RepositoryCheckService:
         db.refresh(check_record)
         self._notify_progress(report_progress, 100, "completed", check_record.processing_message)
 
-    def _mark_failed(self, check_id: int, db: Session, error: Exception) -> None:
-        public_error = report_error(error, CHECK_ERROR, operation="repository_check_failed")
+    @staticmethod
+    def _mark_failed(
+        check_id: int, db: Session, error: Exception, *, operation: str = "repository_check_failed",
+    ) -> None:
         try:
             db.rollback()
             check_record = db.query(PlagiarismCheck).filter(PlagiarismCheck.id == check_id).first()
+            # The background runner can catch the same exception after the service
+            # has persisted it. Keep the original public ID and its diagnostic.
+            if check_record and check_record.status in {"failed", "completed"}:
+                return
+            message = PDF_INTEGRITY_ERROR if isinstance(error, pdf_storage.PDFIntegrityError) else CHECK_ERROR
+            public_error = report_error(error, message, operation=operation)
             if not check_record:
                 return
             check_record.status = "failed"
             check_record.processing_stage = "failed"
-            check_record.processing_message = "Pengecekan gagal diproses. Silakan coba lagi."
+            check_record.processing_message = message
             check_record.error_message = public_error.text
             check_record.updated_at = utc_now()
             check_record.heartbeat_at = check_record.updated_at
@@ -1132,7 +1143,6 @@ def run_repository_check_in_background(
     service_factory=RepositoryCheckService,
 ) -> None:
     """Execute a persisted check using a database session owned by the task."""
-    logger = logging.getLogger(__name__)
     db = session_factory()
     try:
         service = service_factory()
@@ -1148,21 +1158,7 @@ def run_repository_check_in_background(
     except Exception as exc:
         # The service normally persists this state itself.  This fallback also
         # covers errors before its processing loop can start.
-        public_error = report_error(exc, CHECK_ERROR, operation="background_check_failed")
-        try:
-            db.rollback()
-            check_record = db.query(PlagiarismCheck).filter(PlagiarismCheck.id == check_id).first()
-            if check_record and check_record.status != "completed":
-                check_record.status = "failed"
-                check_record.processing_stage = "failed"
-                check_record.processing_message = "Pengecekan gagal diproses. Silakan coba lagi."
-                check_record.error_message = public_error.text
-                check_record.updated_at = utc_now()
-                check_record.heartbeat_at = check_record.updated_at
-                db.add(check_record)
-                db.commit()
-        except Exception as persist_error:
-            report_error(persist_error, CHECK_ERROR, operation="persist_background_failure")
+        RepositoryCheckService._mark_failed(check_id, db, exc, operation="background_check_failed")
     finally:
         db.close()
 
@@ -1178,7 +1174,6 @@ def run_direct_check_in_background(
     **_ignored: Any,
 ) -> None:
     """Execute the legacy two-document comparison outside the API process."""
-    logger = logging.getLogger(__name__)
     db = session_factory()
     try:
         service = service_factory()
@@ -1190,20 +1185,6 @@ def run_direct_check_in_background(
             existing_check_id=check_id,
         )
     except Exception as exc:
-        public_error = report_error(exc, CHECK_ERROR, operation="background_direct_check_failed")
-        try:
-            db.rollback()
-            check_record = db.query(PlagiarismCheck).filter(PlagiarismCheck.id == check_id).first()
-            if check_record and check_record.status != "completed":
-                check_record.status = "failed"
-                check_record.processing_stage = "failed"
-                check_record.processing_message = "Pengecekan gagal diproses. Silakan coba lagi."
-                check_record.error_message = public_error.text
-                check_record.updated_at = utc_now()
-                check_record.heartbeat_at = check_record.updated_at
-                db.add(check_record)
-                db.commit()
-        except Exception as persist_error:
-            report_error(persist_error, CHECK_ERROR, operation="persist_direct_failure")
+        RepositoryCheckService._mark_failed(check_id, db, exc, operation="background_direct_check_failed")
     finally:
         db.close()

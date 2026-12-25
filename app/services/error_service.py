@@ -21,8 +21,12 @@ EMBEDDING_ERROR = "Embedding dokumen tidak dapat diproses."
 REINDEX_ERROR = "Indeks dokumen tidak dapat diperbarui."
 DELETE_ERROR = "Dokumen tidak dapat dinonaktifkan."
 CHECK_ERROR = "Pengecekan gagal diproses. Silakan coba lagi."
+PDF_INTEGRITY_ERROR = "PDF yang diterima tidak sesuai dengan dokumen tersimpan. Silakan coba lagi nanti."
 INTERNAL_ERROR = "Permintaan gagal diproses. Silakan coba lagi."
-_PUBLIC_MESSAGES = frozenset({TEXT_ERROR, CHUNK_ERROR, EMBEDDING_ERROR, REINDEX_ERROR, DELETE_ERROR, CHECK_ERROR, INTERNAL_ERROR})
+_PUBLIC_MESSAGES = frozenset({
+    TEXT_ERROR, CHUNK_ERROR, EMBEDDING_ERROR, REINDEX_ERROR, DELETE_ERROR,
+    CHECK_ERROR, PDF_INTEGRITY_ERROR, INTERNAL_ERROR,
+})
 _PUBLIC_ERROR_PATTERN = re.compile(
     "(" + "|".join(re.escape(message) for message in _PUBLIC_MESSAGES) + r") \(ID error: [0-9a-f]{32}\)"
 )

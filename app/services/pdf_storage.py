@@ -285,21 +285,16 @@ class MinioPDFStorage:
     def materialize(self, reference: str, *, expected_sha256: str | None = None):
         with TemporaryDirectory(prefix="minio-pdf-") as directory:
             path = Path(directory) / "input.pdf"
-            _, digest = self._download(reference, path)
-            # A substituted PDF can have HTTP 200 and a valid Content-Length.
-            # Reject it before any parser, indexer or renderer sees the file.
-            if expected_sha256 and digest != expected_sha256.lower():
-                raise PDFIntegrityError(
-                    "Isi PDF yang diunduh tidak sesuai dengan dokumen tersimpan.",
-                    operation="verify_download",
-                )
+            self._download(reference, path, expected_sha256=expected_sha256)
             yield path
 
     def verify(self, reference: str, size: int, sha256: str) -> bool:
         return self._download(reference) == (size, sha256)
 
-    def _download(self, reference: str, path: Path | None = None) -> tuple[int, str]:
-        """Retry an interrupted full read from byte zero before using the PDF."""
+    def _download(
+        self, reference: str, path: Path | None = None, *, expected_sha256: str | None = None,
+    ) -> tuple[int, str]:
+        """Share one retry across transport and integrity failures, starting at byte zero."""
         for last_attempt in (False, True):
             started = monotonic()
             digest = hashlib.sha256()
@@ -320,9 +315,17 @@ class MinioPDFStorage:
                         and downloaded != int(content_length)
                     ):
                         raise ProtocolError("Incomplete PDF response")
-                return downloaded, digest.hexdigest()
+                actual_sha256 = digest.hexdigest()
+                # A replacement PDF may also have HTTP 200 and a valid length.
+                # Neither response can reach the parser without matching the original.
+                if expected_sha256 and actual_sha256 != expected_sha256.lower():
+                    raise PDFIntegrityError(
+                        "Isi PDF yang diunduh tidak sesuai dengan dokumen tersimpan.",
+                        operation="verify_download",
+                    )
+                return downloaded, actual_sha256
             except PDFStorageError as exc:
-                if last_attempt or not exc.retryable:
+                if last_attempt or not (exc.retryable or isinstance(exc, PDFIntegrityError)):
                     raise
                 logger.warning(
                     "operation=pdf_read_retry elapsed_ms=%d storage_detail=%s",

@@ -54,8 +54,17 @@ pembuatan sorotan, dan watermark. Checksum mengacu pada berkas yang
 disimpan setelah pemotongan. Berkas dengan status HTTP 200 dan panjang
 respons yang benar pun dapat berbeda dari berkas yang diimpor.
 
-Jika pemeriksaan gagal, backend menolak berkas tersebut sebelum diproses.
-Kesalahan `PDFIntegrityError` memiliki penanda operasi `verify_download`.
+Jika checksum berbeda atau transfer terputus, backend mencoba sekali lagi
+dari awal dengan objek dan checksum acuan yang sama. Batasnya dua unduhan
+untuk satu pembacaan, termasuk saat jenis kegagalannya berubah. Proses ini
+tidak membuat antrean atau riwayat tambahan. Log `operation=pdf_read_retry`
+menandakan percobaan ulang, yang masih dapat berhasil.
+
+Backend hanya meneruskan berkas yang cocok. Bila checksum tetap berbeda,
+log memuat `PDFIntegrityError` dengan operasi `verify_download`. Jika ini
+menggagalkan pemeriksaan, cocokkan ID pada pesan pengguna dengan
+`error_id` pada log worker. Worker mempertahankan ID kegagalan pertama
+yang sudah tersimpan untuk pemeriksaan itu.
 Periksa waktu kejadian, kode AL, ukuran objek di penyimpanan, dan checksum
 hasil unduhan dari lingkungan worker. Bandingkan dengan checksum tersimpan
 sebelum menjalankan ulang indeks. Jangan menimpa checksum acuan berdasarkan

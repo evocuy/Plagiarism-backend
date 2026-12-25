@@ -20,8 +20,8 @@ from app.services import pdf_service, pdf_storage
 from app.services.check_queue_service import CheckQueueService
 from app.services.document_chunk_service import DocumentChunkService
 from app.services.document_text_service import DocumentTextService
-from app.services.error_service import CodedHTTPError, coded_http_error
-from app.services.repository_check_service import RepositoryCheckService
+from app.services.error_service import CodedHTTPError, PDF_INTEGRITY_ERROR, coded_http_error
+from app.services.repository_check_service import RepositoryCheckService, run_repository_check_in_background
 from app.services.repository_import_files import discover_pdfs
 from app.services.repository_import_service import RepositoryImportService
 from app.services.watermark_service import WatermarkService
@@ -90,6 +90,43 @@ def db():
     engine.dispose()
 
 
+@pytest.mark.parametrize("second_read_valid", [True, False])
+def test_verified_read_rechecks_replacement_once_without_exposing_it(
+    storage, tmp_path, monkeypatch, caplog, second_read_valid,
+):
+    original = make_pdf(tmp_path / "source.pdf").read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    ref = storage.reference("repository/proposal/private-sample.pdf")
+    # Both responses have valid PDF syntax and complete HTTP bodies. Ensure a
+    # shorter second response cannot inherit trailing bytes from the first.
+    wrong = original + b"\n% unexpected replacement"
+    reads, pauses = [], []
+
+    def get_object(bucket, key, request_headers=None):
+        assert (bucket, key) == (storage.bucket, storage.object_key(ref))
+        assert not request_headers
+        payload = original if reads and second_read_valid else wrong
+        response = ObjectBody(payload, 200, {"Content-Length": str(len(payload))})
+        reads.append(response)
+        return response
+
+    monkeypatch.setattr(storage.client, "get_object", get_object)
+    monkeypatch.setattr(pdf_storage, "sleep", pauses.append)
+    if second_read_valid:
+        with storage.materialize(ref, expected_sha256=digest) as path:
+            assert path.read_bytes() == original
+        assert not path.exists()
+    else:
+        with pytest.raises(pdf_storage.PDFIntegrityError):
+            with storage.materialize(ref, expected_sha256=digest):
+                pytest.fail("An unverified response reached the PDF parser")
+    assert len(reads) == 2
+    assert len(pauses) == 1
+    assert all(response.closed and response.released for response in reads)
+    assert "verify_download" in caplog.text
+    assert "private-sample" not in caplog.text and digest not in caplog.text
+
+
 def test_substitute_pdf_with_http_200_cannot_replace_index_or_generate_reports(storage, db, tmp_path):
     reference = storage.reference("repository/proposal/original.pdf")
     key = (storage.bucket, storage.object_key(reference))
@@ -134,6 +171,60 @@ def test_substitute_pdf_with_http_200_cannot_replace_index_or_generate_reports(s
     assert list(storage.client.files) == [key]
     storage.client.files[key] = original
     assert texts.get_or_extract_text(document, db, refresh_cache=True)["full_text"] == initial["full_text"]
+
+
+@pytest.mark.parametrize("bad_reads", [1, 2])
+def test_worker_retries_verified_input_or_keeps_the_failure_id(
+    storage, db, tmp_path, monkeypatch, caplog, bad_reads,
+):
+    original = make_pdf(tmp_path / "source.pdf").read_bytes()
+    digest = hashlib.sha256(original).hexdigest()
+    student = User(identifier="student", password="unused", role="mahasiswa")
+    db.add(student)
+    db.flush()
+    target = Document(title="upload", document_type="proposal", user_id=student.id,
+                      file_path=storage.reference("student-uploads/private.pdf"), content_sha256=digest)
+    source = Document(title="reference", document_type="proposal", source_origin="alumni",
+                      repository_status="published", file_path=storage.reference("repository/private.pdf"),
+                      content_sha256=digest)
+    db.add_all([target, source])
+    db.flush()
+    check = PlagiarismCheck(document_id=target.id, user_id=student.id, overall_similarity=0, status="processing")
+    db.add(check)
+    db.commit()
+    for doc in (target, source):
+        storage.client.files[storage.bucket, storage.object_key(doc.file_path)] = original
+    reads = []
+    get_object = storage.client.get_object
+
+    def get(*args, **kwargs):
+        if len(reads) < bad_reads:
+            reads.append(args[:2])
+            return ObjectBody(b"private response", 200, {"Content-Length": "16"})
+        return get_object(*args, **kwargs)
+
+    monkeypatch.setattr(storage.client, "get_object", get)
+    monkeypatch.setattr(pdf_storage, "sleep", lambda _seconds: None)
+    run_repository_check_in_background(
+        document_id=target.id, check_id=check.id, requester_user_id=student.id,
+        session_factory=sessionmaker(bind=db.get_bind()), auto_index_embeddings=False,
+    )
+    db.expire_all()
+    result = plagiarism.get_check_processing_status(check.id, current_user=student, db=db)
+    assert len(reads) == bad_reads
+    assert db.query(PlagiarismCheck).count() == 1
+    assert "private response" not in caplog.text and "private.pdf" not in caplog.text
+    if bad_reads == 1:
+        assert result["status"] == "completed" and check.overall_similarity > .99
+        assert check.highlighted_file_path and not check.error_message
+    else:
+        assert result["status"] == "failed" and result["message"] == PDF_INTEGRITY_ERROR
+        assert result["error"] == check.error_message
+        failure_id = result["error"].split("(ID error: ")[1].rstrip(")")
+        assert len(failure_id) == 32
+        assert f"operation=repository_check_failed error_id={failure_id} exception_type=PDFIntegrityError" in caplog.text
+        assert "background_check_failed" not in caplog.text
+        assert not check.highlighted_file_path and not target.extracted_text and not target.chunks
 
 
 @pytest.mark.parametrize("highlight_upload", ["ok", "reset", "object_missing"])
